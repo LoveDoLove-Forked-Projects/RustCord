@@ -13,6 +13,7 @@ pub mod forum;
 mod friends;
 pub mod friend_nickname;
 pub mod follow;
+pub mod voice_status;
 pub mod guild_pages;
 pub mod boosts;
 pub mod interactions;
@@ -495,6 +496,7 @@ impl RustCord {
         self.follow_ui(ctx);
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
+        self.voice_status_ui(ctx);
         self.group_invite_ui(ctx);
         self.leave_group_ui(ctx);
         self.bot_modal_ui(ctx);

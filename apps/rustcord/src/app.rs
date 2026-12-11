@@ -339,6 +339,8 @@ pub struct RustCord {
     pub stranger_confirm: Option<Id>,
     /// The "Add / Change Friend Nickname" dialog, while it is up.
     pub friend_nickname: Option<crate::ui::friend_nickname::FriendNickname>,
+    /// A voice channel's "Set a channel status" dialog, while it is up.
+    pub voice_status: Option<crate::ui::voice_status::VoiceStatusEditor>,
     /// People with a friend-list change queued or on its way (see
     /// `backend::relationship_queue`): their buttons wait.
     pub relationship_busy: std::collections::HashSet<Id>,
@@ -797,6 +799,7 @@ impl RustCord {
             pin_confirm: None,
             stranger_confirm: None,
             friend_nickname: None,
+            voice_status: None,
             relationship_busy: Default::default(),
             dev_wave: None,
             threads_popout: None,
@@ -1376,6 +1379,8 @@ impl RustCord {
         self.inbox = None;
         self.gif_picker = None;
         self.custom_status_dialog = None;
+        // (Its Set Status would go out with the next account's token.)
+        self.voice_status = None;
         self.reactions_dialog = None;
         self.viewer = None;
         self.tag_popout = None;
@@ -2030,10 +2035,22 @@ impl RustCord {
             "MESSAGE_POLL_VOTE_REMOVE" => self.store.poll_vote_event(false, &d),
             "MESSAGE_REACTION_ADD_MANY" | "MESSAGE_POLL_VOTE_ADD_MANY" => self.store.add_many(name, &d),
             "PASSIVE_UPDATE_V2" => self.store.passive_update(&d),
+            // Voice channels' statuses and calls (op 43's answer, then changes).
+            "CHANNEL_INFO" => self.store.channel_info(&d),
+            "VOICE_CHANNEL_STATUS_UPDATE" => self.store.voice_status_update(&d),
+            "VOICE_CHANNEL_START_TIME_UPDATE" => self.store.voice_start_time_update(&d),
+            // (Discord asks again after a resume.)
+            "RESUMED" => self.store.channel_info_asked.clear(),
             "GUILD_CREATE" => {
+                if let Some(g) = Id::from_value(&d["id"]) {
+                    self.store.channel_info_asked.remove(&g);
+                }
                 self.store.upsert_guild(&d);
             }
             "GUILD_DELETE" => {
+                if let Some(g) = Id::from_value(&d["id"]) {
+                    self.store.channel_info_asked.remove(&g);
+                }
                 if !d["unavailable"].as_bool().unwrap_or(false) {
                     if let Some(id) = Id::from_value(&d["id"]) {
                         self.store.remove_guild(id);

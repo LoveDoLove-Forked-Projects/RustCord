@@ -16,6 +16,9 @@ use eframe::egui::{
 const DM_UNMUTE: u8 = 13;
 const DM_MUTE_FOR: u8 = 20;
 
+/// Discord's permission to set a voice channel's status.
+const SET_VOICE_CHANNEL_STATUS: u64 = 1 << 48;
+
 impl RustCord {
     /// Rencord's TypingIndicator: who's typing in `channel` ("Name is
     /// typing…"), when the plugin is on and its settings let this channel
@@ -447,6 +450,8 @@ struct RowExtras {
     /// Room kept after the name for Rencord marks (BetterNsfwTag's badge,
     /// TypingIndicator's dots).
     marks_w: f32,
+    /// A voice channel with a call going on: Discord's green speaker.
+    live: bool,
 }
 
 /// Room Rencord's marks take after a channel's name.
@@ -463,6 +468,8 @@ struct RowRight {
     users: Option<(usize, u32)>,
     /// Room kept after the name for Rencord marks.
     marks_w: f32,
+    /// See [`RowExtras::live`].
+    live: bool,
 }
 
 struct RowOut {
@@ -478,7 +485,7 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
     // Private channels get Discord's locked icon (# / speaker with a padlock).
     let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
     let buttons = ex.can_edit as u8 + ex.can_invite as u8;
-    let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w };
+    let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live };
     let (resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
@@ -538,7 +545,15 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
     } else {
         t.channel_default
     };
-    let icon_c = if selected || unread || hovered { fg } else if muted { t.interactive_muted } else { t.channel_default };
+    let icon_c = if right.live {
+        text_positive(t)
+    } else if selected || unread || hovered {
+        fg
+    } else if muted {
+        t.interactive_muted
+    } else {
+        t.channel_default
+    };
     let painter = ui.painter_at(inner.shrink2(vec2(0.0, 0.0)));
     if icon_text.chars().next().is_some_and(super::is_icon_char) {
         super::paint_icon(&painter, Rect::from_center_size(pos2(inner.left() + 18.0, inner.center().y), vec2(20.0, 20.0)), icon_text, icon_c);
@@ -577,6 +592,16 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
         p.paint(ui.painter(), t, pos2(inner.right() - 8.0, inner.center().y));
     }
     (resp, marks)
+}
+
+/// Discord's `--text-feedback-positive` (the speaker of a voice channel with
+/// a call going on): #7dcc94 in the dark themes, #01703b in the light one.
+fn text_positive(t: &Theme) -> Color32 {
+    if t.light {
+        Color32::from_rgb(0x01, 0x70, 0x3b)
+    } else {
+        Color32::from_rgb(0x7d, 0xcc, 0x94)
+    }
 }
 
 /// Discord's user-limit pill on a voice channel: the number of people in it,
@@ -1778,6 +1803,10 @@ impl RustCord {
         let mut watch_stream: Option<(Id, Id)> = None;
         let mut join_voice: Option<Id> = None;
         let mut channel_menu: Option<(Id, egui::Pos2)> = None;
+        // A voice channel's status editor to open, and whether a voice channel
+        // row was drawn (Discord then asks for the statuses, op 43).
+        let mut edit_status: Option<Id> = None;
+        let mut voice_row_drawn = false;
         // Names for people in voice RustCord hasn't seen yet (op 8).
         let unknown = self.store.unknown_voice_members(gid);
         if !unknown.is_empty() {
@@ -1903,6 +1932,7 @@ impl RustCord {
                         can_edit: can_manage,
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
+                        live: ch.is_some_and(|c| self.store.voice_is_live(c)),
                     };
                     let mut out = channel_row_ex(ui, t, selected, unread, muted, mentions, glyph, name, ex);
                     if can_manage {
@@ -1943,6 +1973,37 @@ impl RustCord {
                         }
                         ui.interact(marks, egui::Id::new(("typing_dots", id.0)), Sense::hover()).on_hover_text(tip);
                         ui.ctx().request_repaint_after(ends);
+                    }
+                    // Discord's status line under a voice channel: its status (which
+                    // opens the editor if you may set it), or "Set a channel status"
+                    // while you're in the call and may.
+                    if *kind == channel_kind::GUILD_VOICE {
+                        voice_row_drawn = true;
+                        let status = ch.and_then(|c| self.store.voice_status_of(c));
+                        let may_set = ch.and_then(|c| self.store.channel_perms(c)).is_some_and(|p| p & SET_VOICE_CHANNEL_STATUS != 0);
+                        let in_it = self.voice.as_ref().is_some_and(|v| v.channel == *id);
+                        if status.is_some() || (in_it && may_set) {
+                            let (r, sr) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(18.0)), if may_set { Sense::click() } else { Sense::hover() });
+                            let hot = may_set && sr.hovered();
+                            let color = if hot { t.interactive_hover } else { t.channel_default };
+                            let font = crate::style::medium(12.0);
+                            let (x, max_x) = (r.left() + 44.0, r.right() - 16.0);
+                            let text = match status {
+                                Some(s) => super::elide_text_emoji(ui, s, &font, max_x - x),
+                                None => {
+                                    let label = crate::i18n::tr("Set a channel status");
+                                    super::elide_text_emoji(ui, label, &font, max_x - x - 16.0)
+                                }
+                            };
+                            let painter = ui.painter_at(r.with_max_x(max_x));
+                            let drawn = super::paint_text_emoji(ui, &painter, pos2(x, r.center().y), &text, font, color);
+                            if status.is_none() {
+                                painter.text(pos2(drawn.right() + 4.0, r.center().y), Align2::LEFT_CENTER, icon::EDIT, icon_font(12.0), color);
+                            }
+                            if may_set && sr.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                edit_status = Some(*id);
+                            }
+                        }
                     }
                     // Who's in this voice channel: avatar, server nickname,
                     // and Discord's mute / deafen / LIVE / camera marks.
@@ -2069,6 +2130,15 @@ impl RustCord {
         }
         if let Some((id, at)) = channel_menu {
             self.open_channel_menu(id, at);
+        }
+        if let Some(id) = edit_status {
+            self.open_voice_status(id);
+        }
+        // Discord asks for a server's voice channel statuses and call start
+        // times once per connection, when one of its voice channels shows.
+        if voice_row_drawn && self.conn == ConnState::Online && self.store.channel_info_asked.insert(gid) {
+            let ask = serde_json::json!({ "op": 43, "d": { "guild_id": gid.to_string(), "fields": ["status", "voice_start_time"] } });
+            self.backend.send(crate::backend::Command::GatewaySend(ask));
         }
         self.channel_drag_ui(ui, gid, &targets, t);
         self.member_drag_ui(ui, gid, &voice_targets, t);

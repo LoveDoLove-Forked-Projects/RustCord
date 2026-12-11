@@ -285,6 +285,19 @@ pub struct Store {
     /// Discord keeps one voice state per server, so a bot can be in several
     /// servers' calls at once.
     voice_at: HashMap<(Option<Id>, Id), Id>,
+    /// Voice channels' statuses ("Set a channel status"), by server then
+    /// channel, from CHANNEL_INFO and VOICE_CHANNEL_STATUS_UPDATE (Discord's
+    /// ChannelStatusStore): as Discord sent it, and as shown (custom emoji
+    /// as `:name:`).
+    pub voice_status: HashMap<Id, HashMap<Id, (String, String)>>,
+    /// Voice channels with a call going on (a start time), by server, from
+    /// CHANNEL_INFO and VOICE_CHANNEL_START_TIME_UPDATE: their speaker icon
+    /// turns green, as in Discord.
+    pub voice_live: HashMap<Id, HashSet<Id>>,
+    /// Servers whose statuses and start times were asked for (gateway op 43)
+    /// on this connection; READY, RESUMED and the server's GUILD_CREATE or
+    /// GUILD_DELETE clear it, as in Discord.
+    pub channel_info_asked: HashSet<Id>,
     /// When the shown presence was processed (`processed_at_timestamp`).
     presence_ts: HashMap<Id, u64>,
     /// Mute / deafen / stream flags of everyone in voice, by (channel, user):
@@ -390,6 +403,36 @@ fn ids(v: &Value) -> Vec<Id> {
 /// Discord's channel-override flag FAVORITED: on a DM, "pinned".
 pub const DM_PINNED: u64 = 2048;
 
+/// A voice channel status as text: custom emoji (`<:name:id>`, `<a:name:id>`)
+/// become `:name:`.
+fn plain_voice_status(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let emoji = tail.find('>').and_then(|end| {
+            let inner = tail[1..end].strip_prefix('a').unwrap_or(&tail[1..end]);
+            let (name, id) = inner.strip_prefix(':')?.split_once(':')?;
+            (!name.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some((name, end))
+        });
+        match emoji {
+            Some((name, end)) => {
+                out.push(':');
+                out.push_str(name);
+                out.push(':');
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('<');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A timed mute whose end time (RFC 3339, from Discord) has passed.
 fn mute_ran_out(end: Option<&String>) -> bool {
     end.and_then(|e| chrono::DateTime::parse_from_rfc3339(e).ok()).is_some_and(|t| t < chrono::Utc::now())
@@ -404,6 +447,7 @@ impl Store {
 
     pub fn load_ready(&mut self, d: &Value) {
         let reconnect = self.me.is_some();
+        self.channel_info_asked.clear();
         self.me = User::deserialize(&d["user"]).ok();
         if let Some(locale) = d["user"]["locale"].as_str() {
             discord::http::set_account_locale(locale);
@@ -703,6 +747,8 @@ impl Store {
         }
         self.guild_order.retain(|g| *g != id);
         self.my_roles.remove(&id);
+        self.voice_status.remove(&id);
+        self.voice_live.remove(&id);
     }
 
     pub fn upsert_channel(&mut self, v: &Value) {
@@ -1312,6 +1358,65 @@ impl Store {
             }
         }
         out
+    }
+
+    /// CHANNEL_INFO (the answer to op 43): every voice channel's status and
+    /// call start time in one server, replacing what was known there.
+    pub fn channel_info(&mut self, d: &Value) {
+        let Some(g) = Id::from_value(&d["guild_id"]) else { return };
+        let (mut status, mut live) = (HashMap::new(), HashSet::new());
+        for c in d["channels"].as_array().into_iter().flatten() {
+            let Some(id) = Id::from_value(&c["id"]) else { continue };
+            if let Some(text) = c["status"].as_str().filter(|s| !s.is_empty()) {
+                status.insert(id, (text.to_string(), plain_voice_status(text)));
+            }
+            if !c["voice_start_time"].is_null() {
+                live.insert(id);
+            }
+        }
+        self.voice_status.insert(g, status);
+        self.voice_live.insert(g, live);
+    }
+
+    /// VOICE_CHANNEL_STATUS_UPDATE: a voice channel's status set or cleared.
+    pub fn voice_status_update(&mut self, d: &Value) {
+        let (Some(g), Some(id)) = (Id::from_value(&d["guild_id"]), Id::from_value(&d["id"])) else { return };
+        let statuses = self.voice_status.entry(g).or_default();
+        match d["status"].as_str().filter(|s| !s.is_empty()) {
+            Some(text) => statuses.insert(id, (text.to_string(), plain_voice_status(text))),
+            None => statuses.remove(&id),
+        };
+    }
+
+    /// VOICE_CHANNEL_START_TIME_UPDATE: a call in a voice channel began or ended.
+    pub fn voice_start_time_update(&mut self, d: &Value) {
+        let (Some(g), Some(id)) = (Id::from_value(&d["guild_id"]), Id::from_value(&d["id"])) else { return };
+        let live = self.voice_live.entry(g).or_default();
+        if d["voice_start_time"].is_null() {
+            live.remove(&id);
+        } else {
+            live.insert(id);
+        }
+    }
+
+    /// A voice channel's status as shown, if it has one.
+    pub fn voice_status_of(&self, c: &Channel) -> Option<&str> {
+        self.voice_status_entry(c).map(|(_, shown)| shown.as_str())
+    }
+
+    /// A voice channel's status as Discord sent it (what its editor starts from).
+    pub fn voice_status_raw(&self, c: &Channel) -> Option<&str> {
+        self.voice_status_entry(c).map(|(raw, _)| raw.as_str())
+    }
+
+    fn voice_status_entry(&self, c: &Channel) -> Option<&(String, String)> {
+        let g = c.guild_id.filter(|_| c.kind == channel_kind::GUILD_VOICE)?;
+        self.voice_status.get(&g)?.get(&c.id)
+    }
+
+    /// A voice channel has a call going on.
+    pub fn voice_is_live(&self, c: &Channel) -> bool {
+        c.kind == channel_kind::GUILD_VOICE && c.guild_id.and_then(|g| self.voice_live.get(&g)).is_some_and(|l| l.contains(&c.id))
     }
 
     /// Mark a channel read locally. Returns the message to ack, if it changed.
@@ -2623,6 +2728,33 @@ mod tests {
         store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [{ "channel_id": "40", "muted": true }] }));
         assert!(!store.should_alert(&msg("40", false, false)));
         assert!(!store.pings_me(&msg("40", false, false)) && store.pings_me(&msg("40", false, true)));
+    }
+
+    /// Voice channel statuses and calls, as Discord's stores keep them.
+    #[test]
+    fn voice_channel_statuses_and_calls() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [
+            { "id": "11", "type": 2, "name": "Voice" },
+            { "id": "12", "type": 2, "name": "Other" },
+        ] }));
+        let voice = |store: &Store, id: u64| store.channels[&Id(id)].clone();
+        store.channel_info(&json!({ "guild_id": "500", "channels": [
+            { "id": "11", "status": "gaming <:pog:123> <3", "voice_start_time": 1_764_900_000 },
+            { "id": "12", "status": null, "voice_start_time": null },
+        ] }));
+        assert_eq!(store.voice_status_of(&voice(&store, 11)), Some("gaming :pog: <3"));
+        assert_eq!(store.voice_status_raw(&voice(&store, 11)), Some("gaming <:pog:123> <3"));
+        assert!(store.voice_is_live(&voice(&store, 11)) && !store.voice_is_live(&voice(&store, 12)));
+        store.voice_status_update(&json!({ "id": "11", "guild_id": "500", "status": "" }));
+        store.voice_status_update(&json!({ "id": "12", "guild_id": "500", "status": "<a:dance:9>" }));
+        assert_eq!(store.voice_status_of(&voice(&store, 11)), None);
+        assert_eq!(store.voice_status_of(&voice(&store, 12)), Some(":dance:"));
+        store.voice_start_time_update(&json!({ "id": "11", "guild_id": "500", "voice_start_time": null }));
+        assert!(!store.voice_is_live(&voice(&store, 11)));
+        // A new CHANNEL_INFO replaces that server's.
+        store.channel_info(&json!({ "guild_id": "500", "channels": [] }));
+        assert_eq!(store.voice_status_of(&voice(&store, 12)), None);
     }
 
     /// A muted server shows no unread dot, yet its unread channels can be marked read.

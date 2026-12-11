@@ -661,6 +661,26 @@ fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool,
 }
 
 impl RustCord {
+    /// Incoming friend requests for the badges: none while Rencord's
+    /// NoPendingCount hides them.
+    pub(super) fn pending_friend_badge(&self) -> u32 {
+        use rencord::plugins::no_pending_count::{HIDE_FRIEND_REQUESTS, ID};
+        if self.rencord.enabled(ID).is_some_and(|e| e.settings.bool(HIDE_FRIEND_REQUESTS)) {
+            return 0;
+        }
+        self.store.incoming_requests() as u32
+    }
+
+    /// Message requests (spam left out) for the badges: none while
+    /// Rencord's NoPendingCount hides them.
+    pub(super) fn pending_message_request_badge(&self) -> u32 {
+        use rencord::plugins::no_pending_count::{HIDE_MESSAGE_REQUESTS, ID};
+        if self.rencord.enabled(ID).is_some_and(|e| e.settings.bool(HIDE_MESSAGE_REQUESTS)) {
+            return 0;
+        }
+        self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
+    }
+
     pub fn guild_bar(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         let mut clicked: Option<Option<Id>> = None;
@@ -725,8 +745,7 @@ impl RustCord {
                 // Discord's rail starts flush under the title bar. Home's count is
                 // incoming friend requests + message requests (DM pings get
                 // their own icons below it).
-                let home_badge = self.store.incoming_requests() as u32
-                    + self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32;
+                let home_badge = self.pending_friend_badge() + self.pending_message_request_badge();
                 let home = server_icon(
                     ui,
                     &t,
@@ -2082,7 +2101,7 @@ impl RustCord {
         let fg = if sel { t.text_normal } else if resp.hovered() { t.interactive_hover } else { t.text_muted };
         super::paint_icon(ui.painter(), Rect::from_center_size(pos2(inner.left() + 18.0, inner.center().y), vec2(20.0, 20.0)), icon::FRIENDS, fg);
         ui.painter().text(pos2(inner.left() + 40.0, inner.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Friends"), crate::style::medium(16.0), fg);
-        mention_badge(ui, pos2(inner.right() - 24.0, inner.center().y), self.store.incoming_requests() as u32);
+        mention_badge(ui, pos2(inner.right() - 24.0, inner.center().y), self.pending_friend_badge());
         if resp.clicked() {
             self.friends_open = true;
             self.requests_open = false;
@@ -2093,7 +2112,7 @@ impl RustCord {
         }
         // Message Requests, Nitro Home, Shop and Quests: in-app pages.
         use crate::features::StorePage;
-        let requests = self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32;
+        let requests = self.pending_message_request_badge();
         let mut open: Option<Option<StorePage>> = None;
         for (glyph, label, page, badge) in [
             (icon::MAIL, crate::i18n::tr("Message Requests"), None, requests),

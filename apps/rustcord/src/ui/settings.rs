@@ -555,6 +555,11 @@ fn button_size(ui: &Ui, label: &str) -> egui::Vec2 {
 /// Paint a button over `resp`'s rect, label centred: 8 px corners, 14 px
 /// medium label, Discord's own colours at rest, hovered and pressed.
 fn paint_button(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: ButtonKind) {
+    paint_button_sized(ui, t, resp, label, kind, 14.0);
+}
+
+/// [`paint_button`] with a `size` px label.
+fn paint_button_sized(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: ButtonKind, size: f32) {
     let state = if resp.is_pointer_button_down_on() {
         2
     } else if resp.hovered() {
@@ -572,7 +577,7 @@ fn paint_button(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: Bu
     };
     let p = ui.painter();
     p.rect(resp.rect, 8.0, fill, edge);
-    let g = p.layout_no_wrap(label.to_string(), crate::style::medium(14.0), text);
+    let g = p.layout_no_wrap(label.to_string(), crate::style::medium(size), text);
     // (Whole pixels, a hair up: the font's line box sits low, see `keycap`.)
     let at = (resp.rect.center() - g.size() / 2.0 - vec2(0.0, 0.5)).round();
     p.galley(at, g, text);
@@ -589,6 +594,22 @@ pub(super) fn action_button(ui: &mut Ui, t: &Theme, label: &str, kind: ButtonKin
 
 pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
     action_button(ui, t, label, ButtonKind::Secondary)
+}
+
+/// The width of an Account page button: Discord's medium button, a 16 px
+/// label with 16 px either side, never under 100 px.
+fn account_button_width(ui: &Ui, label: &str) -> f32 {
+    let w = ui.painter().layout_no_wrap(label.to_string(), crate::style::medium(16.0), Color32::WHITE).size().x;
+    (w + 32.0).max(100.0)
+}
+
+/// A secondary button on the Account page: Discord's medium one, 40 px tall.
+fn account_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
+    let label = crate::i18n::tr(label);
+    let (_, resp) = ui.allocate_exact_size(vec2(account_button_width(ui, label), 40.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    paint_button_sized(ui, t, &resp, label, ButtonKind::Secondary, 16.0);
+    resp
 }
 
 pub(super) fn primary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
@@ -1165,18 +1186,20 @@ impl RustCord {
         let streaming = self.prefs.streaming_hides(|p| p.streamer_hide_personal);
         let reveal = !streaming && ui.data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
         section(ui, t, 0, "Account Info");
-        // Label on the left; value, "Reveal" and a button on the right.
+        // Discord's settings rows: the label on the left; on the right the
+        // value (16 px medium, "Reveal" 4 px after it), then 16 px to a 40 px
+        // button. 72 px from one row to the next, 56 for rows without a button.
         let row = |ui: &mut Ui, label: &str, value: String, reveal_toggle: bool, button: &str| -> bool {
             let mut clicked = false;
             // How wide the right side is, so the label wraps short of it (as
             // Discord's do), or sits above it when there's no room beside.
-            let measure = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), t.text_normal).size().x;
-            let mut right = measure(&value, 16.0) + 8.0;
+            let measure = |text: &str| ui.painter().layout_no_wrap(text.to_string(), crate::style::medium(16.0), t.text_normal).size().x;
+            let mut right = measure(&value);
             if !button.is_empty() {
-                right += button_size(ui, crate::i18n::tr(button)).x + 12.0;
+                right += account_button_width(ui, crate::i18n::tr(button)) + 16.0;
             }
             if reveal_toggle && !streaming {
-                right += measure(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" }), 14.0) + 8.0;
+                right += measure(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" })) + 4.0;
             }
             let label_w = ui.available_width() - right - 16.0;
             let title = RichText::new(crate::i18n::tr(label)).font(crate::style::medium(16.0)).color(t.header_primary);
@@ -1184,7 +1207,7 @@ impl RustCord {
                 ui.add(egui::Label::new(title.clone()).wrap());
             }
             ui.horizontal(|ui| {
-                ui.set_min_height(40.0);
+                ui.set_min_height(if button.is_empty() { 24.0 } else { 40.0 });
                 if label_w >= 120.0 {
                     ui.scope(|ui| {
                         ui.set_max_width(label_w);
@@ -1192,20 +1215,43 @@ impl RustCord {
                     });
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     if !button.is_empty() {
-                        clicked = secondary_button(ui, t, button).clicked();
-                        ui.add_space(4.0);
+                        clicked = account_button(ui, t, button).clicked();
+                        ui.add_space(12.0);
                     }
                     if reveal_toggle && !streaming {
-                        if ui.add(egui::Label::new(RichText::new(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" })).size(14.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if ui.add(egui::Label::new(RichText::new(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" })).font(crate::style::medium(16.0)).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             ui.data_mut(|d| d.insert_temp(reveal_id, !reveal));
                         }
                     }
-                    ui.label(RichText::new(value).size(16.0).color(t.text_normal));
+                    ui.label(RichText::new(value).font(crate::style::medium(16.0)).color(t.text_normal));
                 });
             });
-            ui.add_space(8.0);
+            // (With the page's 4 px item spacing.)
+            ui.add_space(28.0);
             clicked
+        };
+        // A row that opens more (Discord's nested settings): the value and a
+        // chevron 12 px after it on the right, the whole row clickable and lit
+        // while hovered, 56 px to the next row.
+        let nav_row = |ui: &mut Ui, label: &str, value: &str, open: bool| -> bool {
+            let value_w = ui.painter().layout_no_wrap(value.to_string(), crate::style::medium(16.0), t.text_normal).size().x;
+            let width = ui.available_width();
+            let title = ui.painter().layout(crate::i18n::tr(label).to_string(), crate::style::medium(16.0), t.header_primary, (width - value_w - 52.0).max(80.0));
+            let (r, resp) = ui.allocate_exact_size(vec2(width, title.size().y.max(24.0)), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr(label));
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_filled(r.expand(12.0), 16.0, t.bg_hover);
+            }
+            p.galley(pos2(r.left(), r.center().y - title.size().y / 2.0), title, t.header_primary);
+            let chevron = pos2(r.right() - 12.0, r.center().y);
+            p.text(chevron, Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON }, crate::style::icon_font(14.0), t.interactive_normal);
+            p.text(pos2(chevron.x - 24.0, r.center().y), Align2::RIGHT_CENTER, value, crate::style::medium(16.0), t.text_normal);
+            ui.add_space(28.0);
+            resp.clicked()
         };
         let s = |k: &str| me.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let mask_email = |e: &str| match e.split_once('@') {
@@ -1223,15 +1269,12 @@ impl RustCord {
             toggle = Some(1);
         }
         self.account_editor(ui, t, 1);
-        if row(ui, "Email", if s("email").is_empty() { crate::i18n::tr("None").into() } else { mask_email(&s("email")) }, true, label(2)) {
+        let email = s("email");
+        if row(ui, "Email", if email.is_empty() { crate::i18n::tr("None").into() } else { mask_email(&email) }, !email.is_empty(), label(2)) {
             toggle = Some(2);
         }
         self.account_editor(ui, t, 2);
-        open_web |= row(ui, "Phone Number", if phone.is_empty() { crate::i18n::tr("None").into() } else { mask_phone(&phone) }, true, "Edit");
-        let id = s("id");
-        if row(ui, "User ID", id.clone(), false, "Copy") {
-            ui.ctx().copy_text(id);
-        }
+        open_web |= row(ui, "Phone Number", if phone.is_empty() { crate::i18n::tr("None").into() } else { mask_phone(&phone) }, !phone.is_empty(), "Edit");
 
         section(ui, t, 1, "Password & Security");
         if row(ui, "Password", String::new(), false, label(3)) {
@@ -1242,7 +1285,8 @@ impl RustCord {
             self.account_edit = crate::features::AccountEdit { kind: if editing == kind { 0 } else { kind }, ..Default::default() };
         }
         let mfa = me.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
-        row(ui, "Multi-Factor Authentication", if mfa { crate::i18n::tr("Enabled").into() } else { crate::i18n::tr("Not enabled").into() }, false, "");
+        // (Discord opens its MFA settings here; RustCord leaves them to discord.com.)
+        let open_mfa = nav_row(ui, "Multi-Factor Authentication", crate::i18n::tr(if mfa { "Enabled" } else { "Set up" }), false);
         let sessions = match self.api_results.get("us:sessions") {
             Some(Ok(v)) => v["user_sessions"].as_array().cloned(),
             _ => None,
@@ -1255,7 +1299,7 @@ impl RustCord {
         };
         let shown_id = egui::Id::new("settings_devices_open");
         let shown = ui.data(|d| d.get_temp::<bool>(shown_id).unwrap_or(false));
-        if row(ui, "Logged-in Devices", count, false, if shown { "Hide" } else { "Show" }) {
+        if nav_row(ui, "Logged-in Devices", &count, shown) {
             ui.data_mut(|d| d.insert_temp(shown_id, !shown));
         }
         if shown {
@@ -1336,6 +1380,9 @@ impl RustCord {
         }
         if open_web {
             self.open_discord(ui, "your phone number is changed");
+        }
+        if open_mfa {
+            self.open_discord(ui, "manage multi-factor authentication");
         }
     }
 

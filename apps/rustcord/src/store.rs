@@ -1219,6 +1219,11 @@ impl Store {
         self.guilds.get(&gid).into_iter().flat_map(|g| g.channels.iter().copied())
     }
 
+    /// The folder a server is in, if any.
+    pub fn folder_of(&self, guild: Id) -> Option<u64> {
+        self.folders.iter().find(|f| f.guild_ids.contains(&guild)).and_then(|f| f.id)
+    }
+
     /// Drawn for every server every frame: the role scan happens once per
     /// server here, not once per channel.
     pub fn guild_unread(&self, gid: Id) -> bool {

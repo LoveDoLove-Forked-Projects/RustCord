@@ -284,6 +284,9 @@ pub struct RustCord {
     /// "Looking for accounts you've blocked or ignored?" still showing.
     pub blocked_notice: bool,
     pub expanded_folders: HashSet<u64>,
+    /// The server BetterFolders last saw open: its rules run when this changes,
+    /// however the switch happened (as Vencord's do on a channel switch).
+    pub folders_last_guild: Option<Id>,
     /// RustCord-only preferences (zoom, reduced motion, clock).
     pub prefs: crate::features::LocalPrefs,
     /// Account menu (click your own avatar in the user panel).
@@ -752,6 +755,7 @@ impl RustCord {
             dm_menu: None,
             blocked_notice,
             expanded_folders,
+            folders_last_guild: None,
             prefs,
             account_menu: None,
             accounts,

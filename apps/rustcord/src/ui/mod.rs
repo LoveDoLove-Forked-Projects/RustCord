@@ -300,6 +300,9 @@ impl RustCord {
         let t = self.theme.clone();
         let start = std::time::Instant::now();
         let fill = |c: Color32| t.page(c);
+        if self.folders_last_guild != self.current_guild {
+            self.better_folders_switched();
+        }
         SidePanel::left("guild_bar")
             .exact_width(GUILD_BAR)
             .resizable(false)
@@ -310,6 +313,54 @@ impl RustCord {
                 self.guild_bar(ui)
             });
         self.perf.add("servers", start);
+        // BetterFolders: the servers of the folders that are open, in a column
+        // of their own between the server list and the channel list. It is
+        // extra width, not part of the saved sidebar width, so turning the
+        // plugin on and off leaves the channel list where it was.
+        let bf = self.rencord.enabled(rencord::plugins::better_folders::ID).map(|e| {
+            (
+                rencord::plugins::better_folders::shows_column(&e.settings),
+                rencord::plugins::better_folders::animates(&e.settings),
+            )
+        });
+        if let Some((column, anim)) = bf {
+            if column {
+                let open = self.store.folders.iter().any(|f| {
+                    f.id.is_some_and(|id| self.expanded_folders.contains(&id))
+                        && f.guild_ids.iter().any(|g| self.store.guilds.contains_key(g))
+                });
+                let target = if open { GUILD_BAR } else { 0.0 };
+                // The slide costs egui a second pass per frame while it runs:
+                // the chat re-wraps at each width, and `ui::chat` asks for a
+                // discard to stay pinned to the bottom (see `chat height
+                // changed` in chat.rs). Debug builds print that as a red
+                // "request_discard has been called N frames in a row" — it is
+                // that diagnostic, not a fault. `sidebarAnim` turns the slide
+                // off for anyone who wants a quiet console.
+                let width = if anim {
+                    ctx.animate_value_with_time(egui::Id::new("better_folders_width"), target, 0.16)
+                } else {
+                    target
+                };
+                if width >= 1.0 {
+                    let start = std::time::Instant::now();
+                    SidePanel::left("better_folders")
+                        .exact_width(width)
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(Frame::none().fill(fill(t.bg_tertiary)))
+                        .show(ctx, |ui| {
+                            let full = ui.max_rect();
+                            paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::FRAME, &t);
+                            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(*ui.layout()));
+                            inner.set_clip_rect(full.intersect(ui.clip_rect()));
+                            self.folder_bar(&mut inner);
+                            ui.advance_cursor_after_rect(full);
+                        });
+                    self.perf.add("folders", start);
+                }
+            }
+        }
         // Notices sit above the channel list and chat, right of the server list.
         let notice = self.voice_notice_shown();
         self.voice_notice_ui(ctx);

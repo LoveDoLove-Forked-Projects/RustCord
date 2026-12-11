@@ -1184,30 +1184,17 @@ impl RustCord {
             }
         } else if system_dm {
             // Discord's official-notifications DM can't be replied to.
-            TopBottomPanel::bottom("system_notice")
-                .show_separator_line(false)
-                .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 16.0, right: 16.0, top: 4.0, bottom: 12.0 }))
-                .show_inside(ui, |ui| {
-                    Frame::none()
-                        .fill(t.input_bg)
-                        .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                        .rounding(8.0)
-                        .inner_margin(Margin::symmetric(14.0, 10.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(icon::SHIELD).font(icon_font(24.0)).color(t.interactive_normal));
-                                ui.vertical(|ui| {
-                                    ui.label(bold(crate::i18n::tr("This chat is reserved for official Discord notifications.")).size(14.0).color(t.header_primary));
-                                    ui.label(RichText::new(crate::i18n::tr("Discord will never ask you for your password or account token.")).size(12.0).color(t.text_muted));
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.add(Button::new(bold(crate::i18n::tr("Learn More")).size(13.0).color(t.header_primary)).fill(t.surface_high)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://support.discord.com/hc/en-us/articles/360036118732"));
-                                    }
-                                });
-                            });
-                        });
-                });
+            let title = crate::i18n::tr("This chat is reserved for official Discord notifications.");
+            let subtitle = crate::i18n::tr("Discord will never ask you for your password or account token.");
+            if chat_blocker(ui, &t, "system_notice", Some(icon::SHIELD), title, Some(subtitle), crate::i18n::tr("Learn More")) {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://support.discord.com/hc/en-us/articles/360036118732"));
+            }
+        } else if !self.store.can_send(&channel) && self.followable(&channel) {
+            // A server's announcement channel you can't post in: Discord's Follow.
+            let title = crate::i18n::tr("Follow to get this channel's updates in your own server.");
+            if chat_blocker(ui, &t, "follow_notice", None, title, None, crate::i18n::tr("Follow")) {
+                self.open_follow(ch);
+            }
         } else if !self.store.can_send(&channel) {
             // Discord's locked box instead of the composer.
             TopBottomPanel::bottom("no_permission")
@@ -5405,6 +5392,40 @@ impl RustCord {
             _ => {}
         }
     }
+}
+
+/// Discord's chat blocker (web module 786051), in place of the message box:
+/// a bordered bar with an icon, a title (and a line under it) and a button
+/// on the right. True when the button is clicked.
+fn chat_blocker(ui: &mut Ui, t: &crate::style::Theme, id: &'static str, glyph: Option<&str>, title: &str, subtitle: Option<&str>, button: &str) -> bool {
+    let mut clicked = false;
+    TopBottomPanel::bottom(id)
+        .show_separator_line(false)
+        .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 16.0, right: 16.0, top: 4.0, bottom: 12.0 }))
+        .show_inside(ui, |ui| {
+            Frame::none()
+                .fill(t.input_bg)
+                .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                .rounding(8.0)
+                .inner_margin(Margin::symmetric(14.0, 10.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if let Some(glyph) = glyph {
+                            ui.label(RichText::new(glyph).font(icon_font(24.0)).color(t.interactive_normal));
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(bold(title).size(14.0).color(t.header_primary));
+                            if let Some(subtitle) = subtitle {
+                                ui.label(RichText::new(subtitle).size(12.0).color(t.text_muted));
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            clicked = ui.add(Button::new(bold(button).size(13.0).color(t.header_primary)).fill(t.surface_high)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        });
+                    });
+                });
+        });
+    clicked
 }
 
 /// (length, limit) when `text` is over Discord's message limit. Discord web

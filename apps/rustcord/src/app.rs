@@ -572,6 +572,8 @@ pub struct RustCord {
     pub leaving: Option<crate::ui::leaving::Leaving>,
     /// The link "Visit Site" just let through.
     pub allowed_link: Option<String>,
+    /// Following an announcement channel: Discord's Follow window.
+    pub follow: Option<crate::ui::follow::Follow>,
     /// "Your badges" window: (badges, selected).
     pub badges_view: Option<(Vec<discord::model::ProfileBadge>, usize)>,
     /// Search results panel: (query, None while loading, or the result).
@@ -883,6 +885,7 @@ impl RustCord {
             spotify_panel: Default::default(),
             leaving: None,
             allowed_link: None,
+            follow: None,
             apps: HashMap::new(),
             apps_wanted: Default::default(),
             profiles_wanted: Default::default(),
@@ -1364,6 +1367,7 @@ impl RustCord {
         self.pin_confirm = None;
         self.threads_popout = None;
         self.thread_panel = None;
+        self.follow = None;
         self.interaction = None;
         self.interaction_failed = None;
         self.bot_modal = None;

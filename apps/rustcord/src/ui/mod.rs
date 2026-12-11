@@ -12,6 +12,7 @@ mod expression;
 pub mod forum;
 mod friends;
 pub mod friend_nickname;
+pub mod follow;
 pub mod guild_pages;
 pub mod boosts;
 pub mod interactions;
@@ -491,6 +492,7 @@ impl RustCord {
         self.pins_popout(ctx);
         self.stranger_confirm_ui(ctx);
         self.message_too_long_ui(ctx);
+        self.follow_ui(ctx);
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
         self.group_invite_ui(ctx);

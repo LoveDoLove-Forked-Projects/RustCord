@@ -15,8 +15,10 @@
 use super::chat::{fit, spoiler_colors, UiAction};
 use crate::app::RustCord;
 use crate::style::{icon, icon_font, overlay};
-use discord::model::{Component, Embed, EmbedMedia, Message, ReactionEmoji};
+use discord::model::{Component, Embed, EmbedMedia, Id, Message, ReactionEmoji, SelectOption};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rect, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
 const GRID_W: f32 = 516.0;
@@ -1202,12 +1204,16 @@ impl RustCord {
         let current = c.options.iter().find(|o| o.default);
         let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| crate::i18n::tr("Make a selection").into());
         let open = !off && self.open_select.as_ref().is_some_and(|(msg, id)| *msg == m.id && *id == custom_id);
+        // Discord sends no options for user, role, mentionable and channel
+        // menus: the app lists them, searched in the menu's box.
+        let listed = c.kind != 3 && c.options.is_empty();
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if off { Sense::hover() } else { Sense::click() });
         let border = if open { t.accent } else { overlay(0.2) };
         ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31).gamma_multiply(fade), Stroke::new(1.0_f32, border.gamma_multiply(fade)));
+        let choices = (open && listed).then(|| self.listed_menu(ui, m, c, rect, &label));
         if waiting == Some(true) {
             super::interactions::loading_dots(ui, rect.center(), t.text_normal);
-        } else {
+        } else if choices.is_none() {
             let mut x = rect.left() + 12.0;
             if let Some(url) = current.and_then(|o| o.emoji.as_ref()).and_then(emoji_url) {
                 egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)));
@@ -1229,9 +1235,10 @@ impl RustCord {
         if !open {
             return;
         }
+        let options: &[SelectOption] = choices.as_deref().map_or(&c.options, |v| v.as_slice());
         // The list: 8 px from the box, at most 282 px tall.
-        let row_h = |o: &discord::model::SelectOption| if o.description.is_some() { 56.0 } else { 40.0 };
-        let list_h = (c.options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(282.0);
+        let row_h = |o: &SelectOption| if o.description.is_some() { 56.0 } else { 40.0 };
+        let list_h = (options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(282.0);
         let below = rect.bottom() + 8.0 + list_h <= ui.ctx().screen_rect().bottom() - 8.0;
         let pos = if below { pos2(rect.left(), rect.bottom() + 8.0) } else { pos2(rect.left(), rect.top() - 8.0 - list_h) };
         let area = egui::Area::new(egui::Id::new(("select_list", m.id.0, &custom_id))).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
@@ -1245,11 +1252,11 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     egui::ScrollArea::vertical().max_height(list_h - 2.0).show(ui, |ui| {
                         ui.set_width(w - 2.0);
-                        if c.options.is_empty() {
+                        if options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr("Pick in Discord (user, role and channel menus aren't supported yet)"), FontId::proportional(13.0), t.text_muted);
+                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr("No results found."), FontId::proportional(14.0), t.text_muted);
                         }
-                        for o in &c.options {
+                        for o in options {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(o)), Sense::click());
                             if resp.hovered() || o.default {
                                 ui.painter().rect_filled(r, 0.0, t.bg_hover);
@@ -1283,6 +1290,192 @@ impl RustCord {
             actions.push(UiAction::ToggleSelect { msg: m.id, custom_id });
         }
     }
+
+    /// An open user, role, mentionable or channel menu: a search in its box
+    /// (focused as it opens) and what it lists, built when it opens and again
+    /// only when the search, or the members and channels RustCord knows,
+    /// change. Members RustCord hasn't met are asked of Discord by name once
+    /// typing pauses, as Discord's client does.
+    fn listed_menu(&self, ui: &mut Ui, m: &Message, c: &Component, rect: Rect, hint: &str) -> Arc<Vec<SelectOption>> {
+        let t = &self.theme;
+        let id = egui::Id::new("listed_menu");
+        let menu = (m.id, c.custom_id.clone().unwrap_or_default());
+        let pass = ui.ctx().cumulative_pass_nr();
+        let now = ui.input(|i| i.time);
+        // A menu shown last pass goes on; one opened (again) starts afresh.
+        let mut st = ui
+            .data(|d| d.get_temp::<ListedMenu>(id))
+            .filter(|s| s.menu == menu && s.pass + 1 >= pass)
+            .unwrap_or_else(|| ListedMenu { menu, ..Default::default() });
+        st.pass = pass;
+        let field = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top()), pos2(rect.right() - 34.0, rect.bottom()));
+        let mut query = st.query.clone();
+        // (In a child, so the row's layout doesn't move: the box is already laid out.)
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let edit = child.add(
+            egui::TextEdit::singleline(&mut query)
+                .id(egui::Id::new(("listed_menu_search", m.id.0)))
+                .frame(false)
+                .desired_width(field.width())
+                .font(crate::style::medium(16.0))
+                .text_color(t.text_normal)
+                .hint_text(RichText::new(hint).color(t.text_muted)),
+        );
+        if !st.focused {
+            edit.request_focus();
+            st.focused = true;
+        }
+        if query != st.query {
+            st.query = query;
+            st.typed_at = now;
+        }
+        // Discord asks once per search (lowercased), 200 ms after the last key.
+        let guild = self.store.channels.get(&m.channel_id).and_then(|ch| ch.guild_id);
+        let asking = st.query.trim().to_lowercase();
+        if let Some(g) = guild.filter(|_| matches!(c.kind, 5 | 7) && !asking.is_empty() && st.asked != asking) {
+            let wait = st.typed_at + 0.2 - now;
+            if wait > 0.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            } else {
+                st.asked = asking.clone();
+                self.ask_members(ui.ctx(), g, asking);
+            }
+        }
+        let known = (self.store.members.len(), self.store.channels.len());
+        if !st.built.as_ref().is_some_and(|(q, n)| *q == st.query && *n == known) {
+            st.options = Arc::new(self.menu_choices(m.channel_id, c, &st.query));
+            st.built = Some((st.query.clone(), known));
+        }
+        let options = st.options.clone();
+        ui.data_mut(|d| d.insert_temp(id, st));
+        options
+    }
+
+    /// Op 8 for the members of a server whose names start with `query`, at
+    /// most once a minute for the same search (as Discord's client).
+    fn ask_members(&self, ctx: &egui::Context, guild: Id, query: String) {
+        let now = ctx.input(|i| i.time);
+        let fresh = ctx.data_mut(|d| {
+            let asked = d.get_temp_mut_or_default::<HashMap<(Id, String), f64>>(egui::Id::new("member_searches"));
+            asked.retain(|_, at| now - *at < 60.0);
+            let key = (guild, query.clone());
+            if asked.contains_key(&key) {
+                return false;
+            }
+            asked.insert(key, now);
+            true
+        });
+        if fresh {
+            self.backend.send(crate::backend::Command::SearchMembers { guild, query });
+        }
+    }
+
+    /// What a user (5), role (6), mentionable (7) or channel (8) menu offers
+    /// for a search, as Discord's client lists them: 15 at most; members by
+    /// their name here (nickname, display name, else username), then roles
+    /// (not @everyone, highest first); channels of the kinds the app asked
+    /// for that you can see. Closer matches first.
+    fn menu_choices(&self, channel: Id, c: &Component, query: &str) -> Vec<SelectOption> {
+        use discord::model::channel_kind;
+        const LIMIT: usize = 15;
+        let Some(ch) = self.store.channels.get(&channel) else { return Vec::new() };
+        let needle = query.trim().to_lowercase();
+        // The whole name, its start, anywhere in it (None: no match).
+        let rank = |names: &[&str]| -> Option<u8> {
+            if needle.is_empty() {
+                return Some(0);
+            }
+            names
+                .iter()
+                .filter_map(|n| {
+                    let n = n.to_lowercase();
+                    (n == needle).then_some(0).or_else(|| n.starts_with(&needle).then_some(1)).or_else(|| n.contains(&needle).then_some(2))
+                })
+                .min()
+        };
+        let choice = |label: String, value: Id| SelectOption { label, value: value.to_string(), ..Default::default() };
+        let mut found: Vec<(u8, String, Id)> = Vec::new();
+        if c.kind == 8 {
+            let fits = |k: u8| if c.channel_types.is_empty() { k != channel_kind::GUILD_CATEGORY } else { c.channel_types.contains(&k) };
+            let Some(g) = ch.guild_id else {
+                // A DM offers only itself.
+                let name = ch.name.clone().unwrap_or_else(|| ch.recipients.iter().map(|u| u.display_name()).collect::<Vec<_>>().join(", "));
+                return if fits(ch.kind) && rank(&[&name]).is_some() { vec![choice(name, ch.id)] } else { Vec::new() };
+            };
+            let mut chans: Vec<(u8, i32, Id, String)> = self
+                .store
+                .channels
+                .values()
+                .filter(|x| x.guild_id == Some(g) && fits(x.kind) && self.store.can_view(x))
+                .filter_map(|x| {
+                    let name = x.name.as_deref().unwrap_or_default();
+                    let mark = if channel_kind::is_voice(x.kind) || x.kind == channel_kind::GUILD_CATEGORY { "" } else { "#" };
+                    rank(&[name]).map(|r| (r, x.position, x.id, format!("{mark}{name}")))
+                })
+                .collect();
+            chans.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+            return chans.into_iter().take(LIMIT).map(|(_, _, id, label)| choice(label, id)).collect();
+        }
+        if matches!(c.kind, 5 | 7) {
+            match ch.guild_id {
+                Some(g) => {
+                    for ((mg, u), member) in &self.store.members {
+                        if *mg != g {
+                            continue;
+                        }
+                        let user = self.store.users.get(u);
+                        let username = user.map_or("", |x| x.username.as_str());
+                        let shown = member.nick.as_deref().or(user.map(|x| x.display_name())).unwrap_or_default();
+                        if let Some(r) = rank(&[shown, username]).filter(|_| !shown.is_empty()) {
+                            found.push((r, shown.to_string(), *u));
+                        }
+                    }
+                }
+                None => {
+                    for u in &ch.recipients {
+                        if let Some(r) = rank(&[u.display_name(), &u.username]) {
+                            found.push((r, u.display_name().to_string(), u.id));
+                        }
+                    }
+                }
+            }
+            found.sort_by_cached_key(|(r, name, _)| (*r, name.to_lowercase()));
+            found.truncate(LIMIT);
+        }
+        if matches!(c.kind, 6 | 7) {
+            if let Some(gs) = ch.guild_id.and_then(|g| self.store.guilds.get(&g)) {
+                let mut roles: Vec<(u8, i32, Id, String)> = gs
+                    .guild
+                    .roles
+                    .iter()
+                    .filter(|r| Some(r.id) != ch.guild_id)
+                    .filter_map(|r| rank(&[&r.name]).map(|k| (k, -r.position, r.id, r.name.clone())))
+                    .collect();
+                roles.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+                let room = LIMIT - found.len();
+                found.extend(roles.into_iter().take(room).map(|(k, _, id, name)| (k, name, id)));
+            }
+        }
+        found.into_iter().map(|(_, label, id)| choice(label, id)).collect()
+    }
+}
+
+/// An open user, role, mentionable or channel menu (one at a time).
+#[derive(Clone, Default)]
+struct ListedMenu {
+    /// The menu: its message and custom id.
+    menu: (Id, String),
+    /// The last pass it was shown in.
+    pass: u64,
+    query: String,
+    /// The search box has had its focus.
+    focused: bool,
+    /// When the search last changed, and the last one asked of Discord.
+    typed_at: f64,
+    asked: String,
+    /// The search and the (members, channels) counts the list was built for.
+    built: Option<(String, (usize, usize))>,
+    options: Arc<Vec<SelectOption>>,
 }
 
 /// A bot button as Discord draws it: 32 px tall, 12 px at the sides, 14 px

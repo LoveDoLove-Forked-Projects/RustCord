@@ -2048,7 +2048,6 @@
   "Pick at least one list of words.": "请至少选择一个字词列表。",
   "Pick at least one response.": "请至少选择一项回应。",
   "Pick from a mention, emoji or command list": "从提及、表情符号或命令列表中选择",
-  "Pick in Discord (user, role and channel menus aren't supported yet)": "请在 Discord 中选择（暂不支持用户、身份组和频道菜单）",
   "Pictures & media": "图片和媒体",
   "Pictures that were given a description get an ALT tag: hover it to read the description.": "已添加描述的图片会带有 ALT 标签：悬停即可阅读描述。",
   "Pin": "标注",

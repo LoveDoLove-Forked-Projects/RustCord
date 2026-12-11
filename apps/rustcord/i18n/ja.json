@@ -2047,7 +2047,6 @@
   "Pick at least one list of words.": "単語リストを1つ以上選択してください。",
   "Pick at least one response.": "応答を1つ以上選択してください。",
   "Pick from a mention, emoji or command list": "メンション、絵文字、コマンドの一覧から選択",
-  "Pick in Discord (user, role and channel menus aren't supported yet)": "Discordで選択してください（ユーザー、ロール、チャンネルのメニューはまだサポートされていません）",
   "Pictures & media": "画像とメディア",
   "Pictures that were given a description get an ALT tag: hover it to read the description.": "説明が付いた画像にはALTタグが付きます。カーソルを合わせると説明を読めます。",
   "Pin": "ピン留め",

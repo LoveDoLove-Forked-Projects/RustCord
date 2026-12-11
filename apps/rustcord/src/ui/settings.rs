@@ -3650,6 +3650,11 @@ impl RustCord {
                 ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
                 ui.label(RichText::new(crate::i18n::trf("Version {version}", &[("version", &env!("CARGO_PKG_VERSION"))])).size(14.0).color(t.text_muted));
             });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if secondary_button(ui, t, "GitHub").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::REPO_PAGE));
+                }
+            });
         });
         ui.add_space(16.0);
         ui.label(crate::i18n::tr("A native Discord client written in Rust with egui. No Electron, no web runtime."));

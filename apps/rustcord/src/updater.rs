@@ -40,6 +40,8 @@ const LATEST_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases/lates
 /// Where downloads come from (nothing else is installed).
 const DOWNLOADS: &str = "https://github.com/VRonGitHub/RustCord/releases/download/";
 pub const RELEASES_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases";
+/// RustCord's GitHub page (Settings → About → GitHub).
+pub const REPO_PAGE: &str = "https://github.com/VRonGitHub/RustCord";
 /// The public half of RustCord's update key. A download is installed only
 /// with a `.sig` made with its secret half (`rustcord-sign` in apps/setup, run
 /// on the maintainer's PC by build-installer.cmd for the Windows installer and

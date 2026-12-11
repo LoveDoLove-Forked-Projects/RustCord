@@ -193,10 +193,24 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Respon
 
 /// A row with Discord's radio on the right.
 fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Response {
+    radio_row_sub(ui, t, label, "", selected)
+}
+
+/// A radio row with a second, muted line under the label when `sub` isn't
+/// empty (Discord's "Windows Default" over the device it stands for). Its
+/// tooltip is the line a long name gets cut from.
+fn radio_row_sub(ui: &mut Ui, t: &Theme, label: &str, sub: &str, selected: bool) -> egui::Response {
     let label = crate::i18n::tr(label);
-    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if sub.is_empty() { 36.0 } else { 52.0 }), Sense::click());
     let fg = row_bg(ui, t, row, resp.hovered());
-    ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), if selected { t.header_primary } else { fg });
+    let clip = ui.painter_at(row.with_max_x(row.right() - 34.0));
+    let color = if selected { t.header_primary } else { fg };
+    if sub.is_empty() {
+        clip.text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), color);
+    } else {
+        clip.text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, label, label_font(), color);
+        clip.text(pos2(row.left() + 8.0, row.top() + 35.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), t.text_muted);
+    }
     let c = pos2(row.right() - 18.0, row.center().y);
     if selected {
         ui.painter().circle_filled(c, 9.0, t.accent);
@@ -204,7 +218,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Respo
     } else {
         ui.painter().circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal));
     }
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if sub.is_empty() { label } else { sub })
 }
 
 fn separator(ui: &mut Ui, t: &Theme) {
@@ -322,16 +336,6 @@ impl RustCord {
         }
     }
 
-    /// Short device name for a row's second line ("Default" or the device).
-    fn device_subtitle(&self, input: bool) -> String {
-        let id = if input { &self.voice_ui.prefs.input_device } else { &self.voice_ui.prefs.output_device };
-        if id.is_none() {
-            crate::i18n::tr("Default").into()
-        } else {
-            self.voice_ui.device_label(input)
-        }
-    }
-
     /// The server of a voice channel (None for a DM or group call).
     fn voice_guild(&self, channel: Id) -> Option<Id> {
         self.store.channels.get(&channel).and_then(|c| c.guild_id)
@@ -366,8 +370,8 @@ impl RustCord {
         if in_call && matches!(kind, VoiceMenuKind::Input | VoiceMenuKind::CallMic) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        let in_sub = self.device_subtitle(true);
-        let out_sub = self.device_subtitle(false);
+        let in_sub = self.voice_ui.device_subtitle(true);
+        let out_sub = self.voice_ui.device_subtitle(false);
         let iso = self.voice_ui.prefs.voice_isolation;
         let custom = self.voice_ui.prefs.custom_profile;
         let listen = self.voice_ui.prefs.listen_to_mic;
@@ -680,8 +684,16 @@ impl RustCord {
                 Sub::InputProfile | Sub::MuteFor | Sub::MoveTo => None,
             };
             let loading = self.voice_ui.devices.is_none();
+            // The default device's row as Discord's: "Windows Default" over the device's name.
+            let default_sub = self.voice_ui.default_device_name(which == Sub::InputDevice).unwrap_or("");
+            let default_label = crate::voice_call::system_default_name();
             // Wide enough for the longest device name (Discord's grows too).
-            let widest = choices.iter().flatten().map(|c| ctx.fonts(|f| f.layout_no_wrap(c.label.clone(), label_font(), Color32::WHITE).size().x)).fold(0.0_f32, f32::max);
+            let text_width = |text: &str, font: FontId| ctx.fonts(|f| f.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x);
+            let widest = choices
+                .iter()
+                .flatten()
+                .map(|c| if c.id.is_none() { text_width(default_label, label_font()).max(text_width(default_sub, FontId::proportional(12.0))) } else { text_width(&c.label, label_font()) })
+                .fold(0.0_f32, f32::max);
             let sub_w = (widest + 8.0 + 34.0 + 2.0 * PAD + 4.0).clamp(SUB_W, 420.0);
             let sub_area = egui::Area::new(egui::Id::new("voice_submenu")).order(Order::Tooltip).pivot(pivot).fixed_pos(at).constrain(true).show(ctx, |ui| {
                 menu_frame(&t).show(ui, |ui| {
@@ -690,8 +702,8 @@ impl RustCord {
                     match &choices {
                         Some(list) => {
                             for c in list {
-                                let label = if c.id.is_none() { crate::i18n::tr("Default") } else { c.label.as_str() };
-                                if radio_row(ui, &t, label, c.selected).clicked() {
+                                let row = if c.id.is_none() { radio_row_sub(ui, &t, default_label, default_sub, c.selected) } else { radio_row(ui, &t, &c.label, c.selected) };
+                                if row.clicked() {
                                     acts.push(Act::PickDevice { input: which == Sub::InputDevice, id: c.id.clone(), name: c.name.clone() });
                                 }
                             }

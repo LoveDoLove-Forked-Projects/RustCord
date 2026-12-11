@@ -386,6 +386,17 @@ pub struct DeviceChoice {
     pub selected: bool,
 }
 
+/// What Discord's voice menus call the system's default device.
+pub fn system_default_name() -> &'static str {
+    if cfg!(windows) {
+        crate::i18n::tr("Windows Default")
+    } else if cfg!(target_os = "macos") {
+        crate::i18n::tr("macOS Default")
+    } else {
+        crate::i18n::tr("System Default")
+    }
+}
+
 /// Voice state outside a call: the preferences, the device list, the mic
 /// test and the call view's device menu.
 pub struct VoiceUi {
@@ -491,6 +502,26 @@ impl VoiceUi {
         });
         if spawned.is_ok() {
             self.listing = Some(rx);
+        }
+    }
+
+    /// The microphone / speaker the system uses by default, once the devices are listed.
+    pub fn default_device_name(&self, input: bool) -> Option<&str> {
+        self.devices.as_ref().and_then(|d| if input { d.default_input.as_deref() } else { d.default_output.as_deref() })
+    }
+
+    /// The voice popover's second line for a device row (Discord's): the
+    /// device, or for the system's default "Windows Default (Speakers
+    /// (Realtek))" on Windows and the plain "macOS Default" / "System
+    /// Default" elsewhere, which Discord shows without the device.
+    pub fn device_subtitle(&self, input: bool) -> String {
+        let id = if input { &self.prefs.input_device } else { &self.prefs.output_device };
+        if id.is_some() {
+            return self.device_label(input);
+        }
+        match self.default_device_name(input).filter(|_| cfg!(windows)) {
+            Some(name) => crate::i18n::trf("{defaultDeviceName} ({deviceName})", &[("defaultDeviceName", &system_default_name()), ("deviceName", &name)]),
+            None => system_default_name().into(),
         }
     }
 
@@ -1859,5 +1890,22 @@ mod tests {
         assert!(!studio.audio().echo_cancellation);
         let custom = VoicePrefs { custom_profile: true, voice_isolation: false, echo_cancellation: true, ..p };
         assert!(custom.audio().echo_cancellation);
+    }
+
+    #[test]
+    fn the_default_device_row_names_the_device_like_discord() {
+        let mut ui = VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0 };
+        let word = system_default_name();
+        assert_eq!(ui.device_subtitle(true), word);
+        let mic = voice::AudioDevice { id: "mic".into(), name: "Микрофон (HK2)".into() };
+        ui.devices = Some(voice::AudioDevices { inputs: vec![mic], outputs: vec![], default_input: Some("Микрофон (HK2)".into()), default_output: None });
+        // Discord names the device only on Windows.
+        let expected = if cfg!(windows) { format!("{word} (Микрофон (HK2))") } else { word.to_string() };
+        assert_eq!(ui.device_subtitle(true), expected);
+        assert_eq!(ui.device_subtitle(false), word);
+        assert_eq!(ui.default_device_name(true), Some("Микрофон (HK2)"));
+        // A chosen device is named as it is.
+        ui.prefs.input_device = Some("mic".into());
+        assert_eq!(ui.device_subtitle(true), "Микрофон (HK2)");
     }
 }

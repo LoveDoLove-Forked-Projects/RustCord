@@ -32,6 +32,9 @@ pub const MAX_WATCHING: usize = 4;
 /// The Go Live window lists windows (Applications) itself. On Linux the desktop's own picker
 /// chooses the window, so the window shows screens and that picker only.
 const LISTS_WINDOWS: bool = !cfg!(target_os = "linux");
+/// The stream's sound can be limited to chosen applications (Linux, where it is captured one
+/// application at a time); elsewhere it is every application's but RustCord's.
+const PICKS_APPS: bool = cfg!(target_os = "linux");
 
 /// Stream generations (events of a stopped stream are ignored).
 fn next_gen() -> u64 {
@@ -195,14 +198,27 @@ pub struct SharePicker {
     /// The ⚙ Options menu while open: the frame it opened, and the submenu
     /// shown with the top of the row that opened it.
     options: Option<(u64, Option<(OptionsSub, f32)>)>,
+    /// Linux: the other applications playing sound, listed when Stream Audio first opens.
+    playing: Playing,
+    /// Linux: the applications whose sound the stream shares (`None`: all of them), as
+    /// `voice::set_stream_audio_apps` was last told.
+    audio_apps: Option<Vec<String>>,
     opened: u64,
 }
 
-/// Custom's submenus in the Options menu.
+/// Custom's submenus in the Options menu, and Stream Audio's (Linux).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OptionsSub {
     Resolution,
     FrameRate,
+    Apps,
+}
+
+/// The other applications playing sound, for Stream Audio (listed off the UI thread).
+enum Playing {
+    Unlisted,
+    Listing(std::sync::mpsc::Receiver<Vec<String>>),
+    Listed(Vec<String>),
 }
 
 enum PickerMsg {
@@ -309,6 +325,8 @@ impl RustCord {
             thumbs: HashMap::new(),
             windows_tab,
             options: None,
+            playing: Playing::Unlisted,
+            audio_apps: voice::stream_audio_choice(),
             opened: self.ctx.cumulative_pass_nr(),
         });
     }
@@ -417,6 +435,7 @@ impl RustCord {
         }
         let Some(g) = self.go_live.take() else { return };
         log::info!("go live: stopping {}", g.key);
+        voice::set_stream_audio_apps(None);
         if let Some(h) = &g.handle {
             h.stop();
         }
@@ -603,6 +622,7 @@ impl RustCord {
                         if let Some(h) = &g.handle {
                             h.stop();
                         }
+                        voice::set_stream_audio_apps(None);
                     }
                     if let Some(w) = why {
                         self.toast(crate::i18n::trf("Your stream ended: {reason}", &[("reason", &w)]), true);
@@ -1193,6 +1213,14 @@ impl RustCord {
         let mut custom = voice::StreamQuality { max_height: saved.stream_resolution, fps: saved.stream_fps };
         let mut mute = saved.mute_stream_audio;
         let Some(pk) = self.share_picker.as_mut() else { return };
+        if let Playing::Listing(rx) = &pk.playing {
+            match rx.try_recv() {
+                Ok(names) => pk.playing = Playing::Listed(names),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => pk.playing = Playing::Listed(Vec::new()),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let mut apps_choice: Option<Option<Vec<String>>> = None;
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
                 PickerMsg::Sources(s) => pk.sources = Some(s),
@@ -1415,6 +1443,7 @@ impl RustCord {
                         let label = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_owned(), crate::style::medium(size), Color32::WHITE).size().x;
                         let longest = ["Screen Resolution", "Frame Rate", "Mute stream audio"]
                             .into_iter()
+                            .chain(PICKS_APPS.then_some("Stream Audio"))
                             .chain(modes.iter().map(|(value, _)| preset_name(*value)))
                             .map(|text| label(crate::i18n::tr(text), 14.0))
                             .chain(modes.iter().filter_map(|(_, detail)| detail.as_deref()).map(|detail| label(detail, 12.0)))
@@ -1448,13 +1477,31 @@ impl RustCord {
                         if resp.clicked() {
                             mute = !mute;
                         }
+                        if PICKS_APPS && !mute {
+                            let resp = menu_submenu_row(ui, &t, crate::i18n::tr("Stream Audio"), sub.is_some_and(|(s, _)| s == OptionsSub::Apps));
+                            if resp.hovered() || resp.clicked() {
+                                sub = Some((OptionsSub::Apps, resp.rect.top()));
+                            }
+                        }
                     });
                 });
             let menu = menu.response.rect;
             let mut submenu = Rect::NOTHING;
-            if let Some((which, top)) = sub.filter(|_| preset == PRESET_CUSTOM) {
+            let shown = |which: OptionsSub| if which == OptionsSub::Apps { PICKS_APPS && !mute } else { preset == PRESET_CUSTOM };
+            if let Some((which, top)) = sub.filter(|(which, _)| shown(*which)) {
+                let sub_width = if which == OptionsSub::Apps { OPTIONS_APPS_WIDTH } else { OPTIONS_SUB_WIDTH };
+                if which == OptionsSub::Apps && matches!(pk.playing, Playing::Unlisted) {
+                    // Asking the sound server takes a moment: off the UI thread.
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ctx.clone();
+                    let listing = std::thread::Builder::new().name("rustcord-stream-apps".into()).spawn(move || {
+                        let _ = tx.send(voice::stream_audio_apps());
+                        ctx.request_repaint();
+                    });
+                    pk.playing = if listing.is_ok() { Playing::Listing(rx) } else { Playing::Listed(Vec::new()) };
+                }
                 // Beside the menu on the right, or on its left near the window's edge.
-                let (pivot, x) = if menu.right() + 4.0 + OPTIONS_SUB_WIDTH + 18.0 <= screen.right() {
+                let (pivot, x) = if menu.right() + 4.0 + sub_width + 18.0 <= screen.right() {
                     (Align2::LEFT_TOP, menu.right() + 4.0)
                 } else {
                     (Align2::RIGHT_TOP, menu.left() - 4.0)
@@ -1462,7 +1509,7 @@ impl RustCord {
                 let shown = egui::Area::new(egui::Id::new("share_options_sub")).order(Order::Foreground).pivot(pivot).fixed_pos(pos2(x, top - 8.0)).constrain(true).show(ctx, |ui| {
                     ui.ctx().move_to_top(ui.layer_id());
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
-                        ui.set_width(OPTIONS_SUB_WIDTH);
+                        ui.set_width(sub_width);
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         match which {
                             OptionsSub::Resolution => {
@@ -1481,6 +1528,7 @@ impl RustCord {
                                     }
                                 }
                             }
+                            OptionsSub::Apps => apps_choice = stream_audio_menu(ui, &t, &pk.playing, pk.audio_apps.as_deref()),
                         }
                     });
                 });
@@ -1492,6 +1540,10 @@ impl RustCord {
             if now > opened && pressed.is_some_and(|at| ![menu, submenu, gear].iter().any(|r| r.contains(at))) {
                 pk.options = None;
             }
+        }
+        if let Some(apps) = apps_choice {
+            voice::set_stream_audio_apps(apps.clone());
+            pk.audio_apps = apps;
         }
         let chosen = (preset, custom.max_height, custom.fps, mute);
         let prefs = &mut self.voice_ui.prefs;
@@ -1614,6 +1666,8 @@ fn paint_nitro_strip(p: &egui::Painter, rect: Rect) {
 /// The Options menu's widths.
 const OPTIONS_MENU_WIDTH: f32 = 220.0;
 const OPTIONS_SUB_WIDTH: f32 = 150.0;
+/// Stream Audio's submenu: room for applications' names.
+const OPTIONS_APPS_WIDTH: f32 = 240.0;
 /// Discord's boosting pink: its Nitro wheel beside the qualities Nitro adds.
 const NITRO_PINK: Color32 = Color32::from_rgb(0xff, 0x73, 0xfa);
 /// The purple of Discord's "Get Nitro" button.
@@ -1681,6 +1735,51 @@ fn menu_check(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> egui::Response {
         p.rect_stroke(b.shrink(0.75), 4.0, Stroke::new(1.5_f32, t.interactive_normal));
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Stream Audio's rows (Linux): All Applications, then the applications playing sound and
+/// those chosen earlier. Clicking one while all are shared shares only that one; then each
+/// click adds or removes one, and none left means all again. Returns a new choice.
+fn stream_audio_menu(ui: &mut Ui, t: &Theme, playing: &Playing, chosen: Option<&[String]>) -> Option<Option<Vec<String>>> {
+    let mut choice = None;
+    if menu_check(ui, t, crate::i18n::tr("All Applications"), chosen.is_none()).clicked() && chosen.is_some() {
+        choice = Some(None);
+    }
+    menu_separator(ui, t);
+    let note = |ui: &mut Ui, text: &str| {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+        let p = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+        p.text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, text, crate::style::medium(14.0), t.text_muted);
+    };
+    let Playing::Listed(playing) = playing else {
+        note(ui, crate::i18n::tr("Loading…"));
+        return choice;
+    };
+    let mut names: Vec<&str> = playing.iter().map(String::as_str).collect();
+    for name in chosen.unwrap_or_default() {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        note(ui, crate::i18n::tr("No other application is playing sound."));
+    }
+    for name in names {
+        let on = chosen.is_some_and(|apps| apps.iter().any(|app| app == name));
+        // The application's own name, as its window shows it: not translated.
+        let resp = menu_check(ui, t, name, on);
+        if !resp.clicked() {
+            continue;
+        }
+        let mut apps: Vec<String> = chosen.map(<[String]>::to_vec).unwrap_or_default();
+        if on {
+            apps.retain(|app| app != name);
+        } else {
+            apps.push(name.to_owned());
+        }
+        choice = Some((!apps.is_empty()).then_some(apps));
+    }
+    choice
 }
 
 /// A menu row that opens a submenu beside the menu (a chevron on the right).

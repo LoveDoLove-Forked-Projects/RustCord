@@ -7,8 +7,9 @@
 // PulseAudio, so its own process and binary) is what is left out; a stream that doesn't name
 // its process (native PipeWire players such as Spotify, and ALSA through PipeWire) is
 // identified by its client; libpulse is loaded when the capture starts instead of linked
-// (`pulse_linux.rs`); the capture can be stopped on its own, without the share; the offline
-// isolation check is a unit test.
+// (`pulse_linux.rs`); the capture can be stopped on its own, without the share; the share can
+// be limited to applications chosen by name, also while it runs, and the applications playing
+// sound can be listed for that choice; the offline isolation check is a unit test.
 //! Isolated application playback through PulseAudio (including PipeWire-Pulse).
 //! The ScreenCast portal remote grants video only; this uses the existing Pulse socket.
 //!
@@ -22,12 +23,12 @@ use super::{
     pulse::{self, Pulse},
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     ffi::{CStr, CString, c_void},
     ptr::{null, null_mut},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -51,7 +52,75 @@ const CONNECT: Duration = Duration::from_secs(1);
 /// already running and picks up new applications, so it must keep running even while the
 /// reported roster is churning.
 const LISTING: Duration = Duration::from_millis(500);
+/// A reported roster change brings the next listing forward, but no closer than this to the
+/// last one: some servers report changes continuously, and listing back to back would then
+/// run a listing per server round trip.
+const LISTING_SOON: Duration = Duration::from_millis(100);
 const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Which applications' sound a share includes, by name (`None`: every other application,
+/// also those that start playing later). Chosen in the Go Live window; a running capture
+/// notices a change through `CHOICE_REVISION` and applies it at once.
+static CHOICE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static CHOICE_REVISION: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn set_choice(apps: Option<Vec<String>>) {
+    *CHOICE.lock().unwrap_or_else(PoisonError::into_inner) = apps;
+    CHOICE_REVISION.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(super) fn choice() -> Option<Vec<String>> {
+    CHOICE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The stream is one the share's sound includes.
+fn included(chosen: Option<&[String]>, input: &Input) -> bool {
+    chosen.is_none_or(|apps| apps.contains(&input.name))
+}
+
+/// The other applications playing sound now, by name and sorted, for choosing which of them a
+/// share includes. Blocking (one listing from the sound server, at most `TIMEOUT` when it
+/// doesn't answer); empty without libpulse or a sound server.
+pub(super) fn playing() -> Vec<String> {
+    match list_playing() {
+        Ok(names) => names,
+        Err(error) => {
+            log::info!("go live: applications playing sound couldn't be listed: {error}");
+            Vec::new()
+        }
+    }
+}
+
+fn list_playing() -> Result<Vec<String>, &'static str> {
+    let own = OwnApplication::current()?;
+    // Dropped last: the listing below goes before the connection.
+    let mut native = Native::new()?;
+    let mut listing: Option<Enumeration> = None;
+    let started = Instant::now();
+    loop {
+        if started.elapsed() > TIMEOUT {
+            return Err(UNAVAILABLE);
+        }
+        match native.poll(IDLE_POLL.as_millis() as i32)? {
+            pulse::PA_CONTEXT_READY => {}
+            pulse::PA_CONTEXT_FAILED | pulse::PA_CONTEXT_TERMINATED => return Err(UNAVAILABLE),
+            _ => continue,
+        }
+        let request = match &mut listing {
+            Some(request) => request,
+            None => listing.insert(Enumeration::start(&native, &own)?),
+        };
+        if let Some(inputs) = request.take()? {
+            let mut names: Vec<String> = inputs.into_iter().map(|input| input.name).collect();
+            names.sort_by_cached_key(|name| name.to_lowercase());
+            names.dedup();
+            return Ok(names);
+        }
+    }
+}
 
 /// The capture of other applications' sound for one share, on a thread of its own.
 pub(super) struct Worker {
@@ -157,6 +226,8 @@ struct Input {
     sink: u32,
     pid: u32,
     binary: String,
+    /// What the person knows the application as: its name, or else its binary's.
+    name: String,
     serial: Option<u64>,
     monitor: Option<CString>,
 }
@@ -268,12 +339,17 @@ fn input(
     ) {
         return None;
     }
+    let binary = identity.binary?;
     Some(Input {
         index: candidate.index,
         client: candidate.client,
         sink: candidate.sink,
         pid: identity.pid?.parse().ok()?,
-        binary: identity.binary?,
+        name: identity
+            .name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| binary.clone()),
+        binary,
         serial: candidate.serial,
         monitor: None,
     })
@@ -519,6 +595,9 @@ struct Native {
     context: *mut pulse::pa_context,
     subscription: *mut pulse::pa_operation,
     events: Box<Events>,
+    /// Streams dropped while still connecting (see `Capture`'s Drop), disconnected by
+    /// `close_connected` once the server has made them.
+    closing: std::rc::Rc<RefCell<Vec<*mut pulse::pa_stream>>>,
 }
 impl Native {
     fn new() -> Result<Self, &'static str> {
@@ -529,6 +608,7 @@ impl Native {
             context: null_mut(),
             subscription: null_mut(),
             events: Box::default(),
+            closing: Default::default(),
         };
         // SAFETY: the main loop and context are created here and owned by `native`, whose
         // Drop releases them, also when set-up stops half-way. The context name is
@@ -599,13 +679,43 @@ impl Native {
         Ok(())
     }
 }
+impl Native {
+    /// Disconnects the streams dropped while they were still connecting, now that the
+    /// server has made them (or released them, when they failed). Cheap with none waiting.
+    fn close_connected(&self) {
+        let pa = self.pa;
+        self.closing.borrow_mut().retain(|&stream| {
+            // SAFETY: each stream in `closing` still holds the reference its Capture handed
+            // over, released here exactly once, and the context is alive (Native's own).
+            unsafe {
+                match (pa.pa_stream_get_state)(stream) {
+                    pulse::PA_STREAM_CREATING => return true,
+                    pulse::PA_STREAM_READY => {
+                        (pa.pa_stream_disconnect)(stream);
+                    }
+                    _ => {}
+                }
+                (pa.pa_stream_unref)(stream);
+            }
+            false
+        });
+    }
+}
 impl Drop for Native {
     fn drop(&mut self) {
         let pa = self.pa;
-        // SAFETY: the worker drops every stream and enumeration before this. Each handle is
-        // released once, callbacks are cancelled and detached before their data (Events) is
-        // freed, and the main loop goes last, after the context that uses it.
+        // SAFETY: the worker drops every stream and enumeration before this; the streams
+        // still connecting were handed to `closing`, released here before the context
+        // goes. Each handle is released once, callbacks are cancelled and detached before
+        // their data (Events) is freed, and the main loop goes last, after the context that
+        // uses it.
         unsafe {
+            for stream in self.closing.borrow_mut().drain(..) {
+                if (pa.pa_stream_get_state)(stream) == pulse::PA_STREAM_READY {
+                    (pa.pa_stream_disconnect)(stream);
+                }
+                (pa.pa_stream_unref)(stream);
+            }
             if !self.subscription.is_null() {
                 (pa.pa_operation_cancel)(self.subscription);
                 (pa.pa_operation_unref)(self.subscription);
@@ -642,6 +752,8 @@ extern "C" fn subscribed(_: *mut pulse::pa_context, ok: i32, data: *mut c_void) 
 struct Capture {
     pa: &'static Pulse,
     stream: *mut pulse::pa_stream,
+    /// Native's list of streams to disconnect once made (see Drop).
+    closing: std::rc::Rc<RefCell<Vec<*mut pulse::pa_stream>>>,
     pending: Pending,
     input: Input,
     /// When this attachment was made, to bound how long it may take to connect.
@@ -682,6 +794,7 @@ impl Capture {
         let capture = Self {
             pa,
             stream,
+            closing: native.closing.clone(),
             pending: Pending::new(epoch),
             input,
             started: Instant::now(),
@@ -767,9 +880,16 @@ impl Capture {
 }
 impl Drop for Capture {
     fn drop(&mut self) {
-        // SAFETY: the stream is owned by self and released once; its context is still alive
-        // (Native is dropped after every Capture).
+        // SAFETY: the stream is owned by self and released once (here, or by Native once it
+        // is made); its context is still alive (Native is dropped after every Capture).
         unsafe {
+            // Still connecting, a stream can't be disconnected yet (libpulse refuses until
+            // the server has made it), and would then record for nobody until the share
+            // ends: Native disconnects it once it's made.
+            if (self.pa.pa_stream_get_state)(self.stream) == pulse::PA_STREAM_CREATING {
+                self.closing.borrow_mut().push(self.stream);
+                return;
+            }
             (self.pa.pa_stream_disconnect)(self.stream);
             (self.pa.pa_stream_unref)(self.stream);
         }
@@ -840,8 +960,11 @@ fn run(
     let mut excluded: Vec<Input> = Vec::new();
     let mut active_epoch = epoch.load(Ordering::Acquire);
     let mut active_revision = native.events.revision.get();
+    let mut choice_revision = CHOICE_REVISION.load(Ordering::Acquire);
+    let mut chosen = choice();
     let started = Instant::now();
     let mut next_listing = started;
+    let mut listed_at = started;
     let mut last_tick = started;
     while !ended() && !send.is_closed() {
         // Mixing advances a fixed cadence instead of accumulating scheduler delay. A late
@@ -859,7 +982,7 @@ fn run(
         };
         let timeout_ms = wait.as_micros().div_ceil(1000) as i32;
         match native.poll(timeout_ms)? {
-            pulse::PA_CONTEXT_READY => {}
+            pulse::PA_CONTEXT_READY => native.close_connected(),
             pulse::PA_CONTEXT_FAILED | pulse::PA_CONTEXT_TERMINATED => return Err(UNAVAILABLE),
             _ if started.elapsed() > TIMEOUT => return Err(UNAVAILABLE),
             _ => continue,
@@ -880,12 +1003,22 @@ fn run(
             active_epoch = current_epoch;
             next_listing = Instant::now();
         }
-        // A reported roster change only brings the next listing forward. It never tears down
-        // a running attachment, because these reports arrive continuously on some servers and
-        // rebuilding for each one would never finish confirming anything.
+        // A reported roster change only brings the next listing forward (no sooner than
+        // LISTING_SOON after the last). It never tears down a running attachment, because
+        // these reports arrive continuously on some servers and rebuilding for each one
+        // would never finish confirming anything.
         let current_revision = native.events.revision.get();
         if current_revision != active_revision {
             active_revision = current_revision;
+            next_listing = next_listing.min(listed_at + LISTING_SOON);
+        }
+        // Another choice of applications: those left out stop being captured now, and the
+        // next listing (at once) attaches those added.
+        let current_choice = CHOICE_REVISION.load(Ordering::Acquire);
+        if current_choice != choice_revision {
+            choice_revision = current_choice;
+            chosen = choice();
+            captures.retain(|capture| included(chosen.as_deref(), &capture.input));
             next_listing = Instant::now();
         }
         // Coalesce events while one bounded request completes. Do not accumulate callbacks.
@@ -896,7 +1029,7 @@ fn run(
             if ready.load(Ordering::Acquire) {
                 let inputs: Vec<Input> = inputs
                     .into_iter()
-                    .filter(|input| !excluded.contains(input))
+                    .filter(|input| included(chosen.as_deref(), input) && !excluded.contains(input))
                     .collect();
                 // Applications that stopped, and indices that now belong to someone else.
                 captures.retain(|capture| inputs.contains(&capture.input));
@@ -938,7 +1071,8 @@ fn run(
         }
         if listing.is_none() && Instant::now() >= next_listing {
             listing = Some(Enumeration::start(&native, &own)?);
-            next_listing = Instant::now() + LISTING;
+            listed_at = Instant::now();
+            next_listing = listed_at + LISTING;
         }
         if !captures.iter().any(|capture| capture.verified) || last_tick.elapsed() < TICK {
             continue;
@@ -1113,6 +1247,7 @@ mod tests {
             let inputs = list.inputs().unwrap();
             assert_eq!(inputs.len(), 1);
             assert_eq!(inputs[0].monitor.as_deref(), Some(c"game-output.monitor"));
+            assert_eq!(inputs[0].name, "game", "without a name, the binary's");
             let selected = inputs[0].clone();
             // A new RustCord playback stream reusing a former game index is never admitted.
             set(props, c"application.process.binary", c"rustcord");
@@ -1162,9 +1297,19 @@ mod tests {
             listed_client(null_mut(), &client, 0, (&mut list as *mut Listing).cast());
             let inputs = list.inputs().unwrap();
             assert_eq!(
-                (inputs[0].pid, inputs[0].binary.as_str()),
-                (2377, "soloist")
+                (
+                    inputs[0].pid,
+                    inputs[0].binary.as_str(),
+                    inputs[0].name.as_str()
+                ),
+                (2377, "soloist", "Spotify")
             );
+            // Only the chosen applications are shared; no choice shares them all.
+            let chosen = vec!["Firefox".to_owned(), "Spotify".to_owned()];
+            assert!(included(None, &inputs[0]));
+            assert!(included(Some(&chosen[..]), &inputs[0]));
+            assert!(!included(Some(&chosen[..1]), &inputs[0]));
+            assert!(!included(Some(&[][..]), &inputs[0]));
             // RustCord's own playback through ALSA: the same shape, from RustCord's process.
             set(native, c"application.name", c"PipeWire ALSA [rustcord]");
             set(client_props, c"application.process.id", c"42");
@@ -1191,6 +1336,7 @@ mod tests {
                 sink: 99,
                 pid: 123,
                 binary: "game".into(),
+                name: "game".into(),
                 serial: None,
                 monitor: None,
             }];

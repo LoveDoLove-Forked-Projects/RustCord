@@ -13,7 +13,7 @@
 pub(super) use libpulse_sys::{
     PA_CONTEXT_FAILED, PA_CONTEXT_NOAUTOSPAWN, PA_CONTEXT_READY, PA_CONTEXT_TERMINATED,
     PA_INVALID_INDEX, PA_SAMPLE_FLOAT32LE, PA_STREAM_ADJUST_LATENCY, PA_STREAM_DONT_MOVE,
-    PA_STREAM_FAILED, PA_STREAM_READY, PA_STREAM_TERMINATED, PA_SUBSCRIPTION_MASK_SINK_INPUT,
+    PA_STREAM_CREATING, PA_STREAM_FAILED, PA_STREAM_READY, PA_STREAM_TERMINATED, PA_SUBSCRIPTION_MASK_SINK_INPUT,
     pa_buffer_attr, pa_client_info, pa_context, pa_context_state_t, pa_mainloop, pa_operation,
     pa_proplist, pa_sample_spec, pa_sink_info, pa_sink_input_info, pa_stream, pa_stream_state_t,
     pa_subscription_event_type_t,

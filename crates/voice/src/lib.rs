@@ -735,6 +735,26 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
         .collect())
 }
 
+/// The other applications playing sound now, by name, for choosing which of them a share's
+/// sound includes. RustCord's own sound (the call) is never listed, nor shared. Blocking, a
+/// few ms (up to 3 s when the sound server doesn't answer): call it off the UI thread. Linux
+/// only; elsewhere empty, and a share's sound is every application's but RustCord's.
+pub fn stream_audio_apps() -> Vec<String> {
+    screen::audio_apps()
+}
+
+/// Share only these applications' sound, by the names [`stream_audio_apps`] gives (`None`:
+/// every application but RustCord, also those that start playing later). A running share
+/// follows at once, and later ones use it until it is changed. Linux only.
+pub fn set_stream_audio_apps(apps: Option<Vec<String>>) {
+    screen::set_audio_apps(apps);
+}
+
+/// The applications chosen with [`set_stream_audio_apps`] (`None`: all of them).
+pub fn stream_audio_choice() -> Option<Vec<String>> {
+    screen::chosen_audio_apps()
+}
+
 /// A small still of a source for the picker, at most `max_width` wide (blocking: it starts
 /// a capture session for one frame, up to half a second). `None` if the source is gone,
 /// minimized, protected or unsupported.

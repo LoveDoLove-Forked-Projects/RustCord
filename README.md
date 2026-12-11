@@ -75,6 +75,8 @@ administrator rights needed.
   with GStreamer's Good plugins. The stream's sound comes from your other applications through
   PulseAudio's client library (`libpulse0`, `pulseaudio-libs` or `libpulse`, which desktops
   install anyway, also with PipeWire); RustCord starts without it, and a share then has no sound.
+  Options → Stream Audio in the Go Live window limits the sound to the applications you choose,
+  also while you're live.
 - RustCord has a notification-area icon, and closing the window leaves it running there, as
   Discord does (turn that off in System → General → Minimize RustCord to System Tray). KDE, XFCE
   and Cinnamon show the icon out of the box; on GNOME, install the AppIndicator extension first.

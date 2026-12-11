@@ -330,6 +330,31 @@ pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     Err("Screen sharing is available on Windows and Linux only")
 }
 
+/// The other applications playing sound now, by name (Linux; elsewhere empty).
+pub(crate) fn audio_apps() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return audio_linux::playing();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+/// Share only these applications' sound (`None`: every other application). Linux only; a
+/// running share follows at once.
+pub(crate) fn set_audio_apps(apps: Option<Vec<String>>) {
+    #[cfg(target_os = "linux")]
+    audio_linux::set_choice(apps);
+    #[cfg(not(target_os = "linux"))]
+    let _ = apps;
+}
+
+/// The applications chosen with [`set_audio_apps`].
+pub(crate) fn chosen_audio_apps() -> Option<Vec<String>> {
+    #[cfg(target_os = "linux")]
+    return audio_linux::choice();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// One still of a source, at most `max_width` wide, as RGBA.
 pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize, Vec<u8>)> {
     #[cfg(target_os = "windows")]

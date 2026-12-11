@@ -1554,7 +1554,24 @@ impl RustCord {
                         } else if kind == 8 {
                             combo(ui, &roles, value, "cmd_role");
                         } else if kind == 11 {
-                            ui.label(RichText::new(crate::i18n::tr("File options aren't supported yet")).size(13.0).color(t.text_muted));
+                            // A file, sent with the command: its name in brand
+                            // colour once picked (as Discord shows it), × to drop it.
+                            let picked = (!value.is_empty()).then(|| std::path::Path::new(value.as_str()).file_name().map(|n| n.to_string_lossy().into_owned())).flatten();
+                            if let Some(file) = picked {
+                                let room = (ui.available_width() - 28.0).max(0.0);
+                                ui.allocate_ui(vec2(room, 26.0), |ui| ui.add(egui::Label::new(RichText::new(file).size(14.0).color(t.accent_text())).truncate()));
+                                let x = ui.add(egui::Label::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.interactive_normal)).selectable(false).sense(Sense::click()));
+                                if x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove")).clicked() {
+                                    value.clear();
+                                }
+                            } else {
+                                let w = ui.fonts(|f| f.layout_no_wrap(crate::i18n::tr("Choose a file").into(), strong(14.0), Color32::WHITE).size().x) + 24.0;
+                                if button(ui, "Choose a file", overlay(0.12), t.header_primary, vec2(w.round(), 30.0), true).clicked() {
+                                    if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file() {
+                                        *value = path.to_string_lossy().into_owned();
+                                    }
+                                }
+                            }
                         } else {
                             let hint = if matches!(kind, 6 | 9) { crate::i18n::trf("{hint} (user ID or username)", &[("hint", &hint)]) } else { hint.clone() };
                             let r = ui.add(
@@ -1599,6 +1616,10 @@ impl RustCord {
         let guild = self.store.channels.get(&d.channel).and_then(|c| c.guild_id);
         let session_id = self.store.session_id.clone().ok_or(crate::i18n::tr("Not connected yet, try again in a moment."))?;
         let mut opts = Vec::new();
+        // Files go into Discord's storage first, like a message's; a file
+        // option's value is then its place in `data.attachments` (as Discord
+        // web sends it).
+        let mut uploads = Vec::new();
         for def in option_defs(&d.cmd, &d.path) {
             let name = def["name"].as_str().unwrap_or("");
             let kind = def["type"].as_u64().unwrap_or(3);
@@ -1613,6 +1634,12 @@ impl RustCord {
                 4 => json!(v.parse::<i64>().map_err(|_| crate::i18n::trf("{name} needs a whole number.", &[("name", &name)]))?),
                 10 => json!(v.parse::<f64>().map_err(|_| crate::i18n::trf("{name} needs a number.", &[("name", &name)]))?),
                 5 => json!(v == "true"),
+                11 => {
+                    let path = std::path::PathBuf::from(d.values.iter().find(|(n, _)| n == name).map_or(v, |(_, v)| v.as_str()));
+                    let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                    uploads.push(discord::model::Upload { filename, data: discord::model::UploadData::Disk(path) });
+                    json!(uploads.len() - 1)
+                }
                 6 | 9 => {
                     let id = v.trim_start_matches("<@").trim_start_matches('!').trim_end_matches('>').trim_start_matches('@');
                     if id.chars().all(|c| c.is_ascii_digit()) {
@@ -1660,7 +1687,15 @@ impl RustCord {
         if let Some(g) = d.cmd["guild_id"].as_str() {
             body["data"]["guild_id"] = json!(g);
         }
-        self.api("cmd:run", Method::POST, "/interactions", Some(body));
+        if uploads.is_empty() {
+            self.api("cmd:run", Method::POST, "/interactions", Some(body));
+        } else {
+            let tag = format!("cmd:files:{}", body["nonce"].as_str().unwrap_or_default());
+            self.api_results.remove(&tag);
+            self.api_pending.insert(tag.clone());
+            self.backend.send(crate::backend::Command::StoreFiles { tag: tag.clone(), channel: d.channel, uploads });
+            self.compose.command_files.push((tag, body));
+        }
         Ok(())
     }
 
@@ -1682,6 +1717,22 @@ impl RustCord {
         }
         if let Some(Err(e)) = self.api_take("cmd:run") {
             self.toast(crate::i18n::trf("Couldn't run the command: {error}", &[("error", &e)]), true);
+        }
+        // A command's files are stored: send it, naming them.
+        let mut i = 0;
+        while i < self.compose.command_files.len() {
+            let Some(stored) = self.api_results.remove(&self.compose.command_files[i].0) else {
+                i += 1;
+                continue;
+            };
+            let (_, mut body) = self.compose.command_files.remove(i);
+            match stored {
+                Ok(attachments) => {
+                    body["data"]["attachments"] = attachments;
+                    self.api("cmd:run", Method::POST, "/interactions", Some(body));
+                }
+                Err(e) => self.toast(crate::i18n::trf("Couldn't run the command: {error}", &[("error", &e)]), true),
+            }
         }
         if let Some(r) = self.api_take("sched:create") {
             match r {

@@ -117,6 +117,9 @@ pub struct ComposeTools {
     pub schedule: Option<(Id, chrono::DateTime<chrono::Local>)>,
     pub schedule_dialog: Option<ScheduleDraft>,
     pub command: Option<CommandDraft>,
+    /// Commands with files, waiting for them to be stored: the store
+    /// request's tag and the interaction to send then.
+    pub command_files: Vec<(String, serde_json::Value)>,
     /// The composer's rect this frame (the command list sits above it).
     pub composer_rect: Option<(Id, egui::Rect)>,
     /// Escape closed the command list for this draft.

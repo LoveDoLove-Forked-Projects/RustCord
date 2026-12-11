@@ -278,6 +278,9 @@ pub struct Store {
     /// "View Server As Role": (server, role) while previewing. Permissions
     /// there are worked out as for someone holding only that role.
     pub view_as: Option<(Id, Id)>,
+    /// Servers you're in only as a lurker (Discover's preview mode). As in
+    /// Discord's client, there you may only see channels and read history.
+    pub lurking: HashSet<Id>,
     pub users: HashMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
@@ -530,6 +533,7 @@ impl Store {
         self.event_counts.clear();
         self.events_version += 1;
         self.view_as = None;
+        self.lurking.clear();
         // Before the servers: their threads carry your membership (`member`).
         self.joined_threads.clear();
 
@@ -811,6 +815,7 @@ impl Store {
         self.my_roles.remove(&id);
         self.voice_status.remove(&id);
         self.voice_live.remove(&id);
+        self.lurking.remove(&id);
         if self.events.remove(&id).is_some() {
             self.events_version += 1;
         }
@@ -1042,7 +1047,26 @@ impl Store {
     fn perm_roles(&self, gid: Id) -> Option<&[Id]> {
         match self.viewed_role(gid) {
             Some(r) => Some(std::slice::from_ref(r)),
-            None => self.my_roles.get(&gid).map(Vec::as_slice),
+            // (A lurker has no member, so no roles: @everyone's alone.)
+            None => self.my_roles.get(&gid).map(Vec::as_slice).or_else(|| self.lurking.contains(&gid).then_some(&[][..])),
+        }
+    }
+
+    /// Whether `channel` (or thread) is in a server you only preview. Discord's
+    /// client sends nothing from there: no reactions, poll votes or app
+    /// buttons until you join.
+    pub fn lurking_in(&self, channel: Id) -> bool {
+        self.channels.get(&channel).and_then(|c| c.guild_id).is_some_and(|g| self.lurking.contains(&g))
+    }
+
+    /// What a lurker keeps of any permissions (Discord's client masks them
+    /// to View Channel and Read Message History in a server you preview).
+    fn lurker_mask(&self, gid: Id, perms: u64) -> u64 {
+        const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+        if self.lurking.contains(&gid) {
+            perms & (permissions::VIEW_CHANNEL | READ_MESSAGE_HISTORY)
+        } else {
+            perms
         }
     }
 
@@ -1059,11 +1083,8 @@ impl Store {
             .iter()
             .filter(|r| r.id == gid || mine.is_some_and(|m| m.contains(&r.id)))
             .fold(0, |p, r| p | r.permission_bits());
-        if perms & permissions::ADMINISTRATOR != 0 {
-            u64::MAX
-        } else {
-            perms
-        }
+        let perms = if perms & permissions::ADMINISTRATOR != 0 { u64::MAX } else { perms };
+        self.lurker_mask(gid, perms)
     }
 
     pub fn has_perm(&self, gid: Id, perm: u64) -> bool {
@@ -1139,6 +1160,12 @@ impl Store {
         self.channel_perms_from(ch, base)
     }
 
+    /// [`channel_perms`] with the server-wide part ([`base_perms`]) given.
+    pub fn channel_perms_from(&self, ch: &Channel, base: u64) -> Option<u64> {
+        let perms = self.overwritten_perms(ch, base)?;
+        Some(self.lurker_mask(ch.guild_id?, perms))
+    }
+
     /// Your server-wide permissions before any channel overwrite (@everyone
     /// plus your roles), `u64::MAX` for the owner and administrators. None
     /// when RustCord doesn't know enough yet. The same for every channel of a
@@ -1156,13 +1183,13 @@ impl Store {
             }
         }
         if perms & permissions::ADMINISTRATOR != 0 {
-            return Some(u64::MAX);
+            return Some(self.lurker_mask(gid, u64::MAX));
         }
-        Some(perms)
+        Some(self.lurker_mask(gid, perms))
     }
 
-    /// [`channel_perms`] with the server-wide part ([`base_perms`]) given.
-    pub fn channel_perms_from(&self, ch: &Channel, base: u64) -> Option<u64> {
+    /// `base` with the channel's (or a thread's parent's) overwrites applied.
+    fn overwritten_perms(&self, ch: &Channel, base: u64) -> Option<u64> {
         if base == u64::MAX {
             return Some(u64::MAX);
         }
@@ -2705,6 +2732,29 @@ mod tests {
 
         store.view_as = None;
         assert_eq!(store.guild_perms(gid), u64::MAX);
+    }
+
+    #[test]
+    fn a_lurker_may_only_see_and_read() {
+        let gid = Id(500);
+        let (view, send) = (permissions::VIEW_CHANNEL, permissions::SEND_MESSAGES);
+        let mut store = Store { me: Some(serde_json::from_value(json!({ "id": "7", "username": "me" })).unwrap()), ..Store::default() };
+        let everyone = (view | send | 1 << 6).to_string();
+        let guild = json!({ "id": "500", "name": "g", "owner_id": "1", "roles": [{ "id": "500", "name": "@everyone", "permissions": everyone, "position": 0 }] });
+        store.guilds.insert(gid, GuildState { guild: serde_json::from_value(guild).unwrap(), channels: vec![] });
+        let open: Channel = serde_json::from_value(json!({ "id": "20", "guild_id": "500", "type": 0 })).unwrap();
+        let hidden: Channel = serde_json::from_value(json!({ "id": "21", "guild_id": "500", "type": 0, "permission_overwrites": [
+            { "id": "500", "type": 0, "allow": "0", "deny": view.to_string() },
+        ] }))
+        .unwrap();
+        // Previewing (no member, so no roles of your own): @everyone's, masked.
+        store.lurking.insert(gid);
+        assert!(store.can_view(&open) && !store.can_view(&hidden));
+        assert!(!store.can_send(&open) && !store.can_add_reactions(&open));
+        // Joined: your roles count again, and nothing is masked.
+        store.lurking.remove(&gid);
+        store.my_roles.insert(gid, vec![]);
+        assert!(store.can_send(&open));
     }
 
     /// Discord's crown rule: the owner has it unless a role with

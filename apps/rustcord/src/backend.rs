@@ -165,6 +165,9 @@ pub enum Command {
     /// `Api` with an audit-log reason (`X-Audit-Log-Reason`, as Discord's
     /// client sends with kicks, bans and timeouts).
     ApiReason { tag: String, method: reqwest::Method, path: String, body: Option<serde_json::Value>, reason: String },
+    /// `Api` with Discord's `X-Context-Properties` (`context` as base64
+    /// JSON), as Discord's client sends with joining a server.
+    ApiContext { tag: String, method: reqwest::Method, path: String, body: Option<serde_json::Value>, context: serde_json::Value },
     /// [`Command::Api`] again, with the captcha the person solved for it.
     ApiSolved { tag: String, method: reqwest::Method, path: String, body: serde_json::Value, captcha: discord::model::CaptchaAnswer },
     /// A multipart POST (stickers, soundboard sounds): text fields plus one
@@ -1524,6 +1527,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         .map(|b| if (0x20..0x7f).contains(&b) && b != b'%' { (b as char).to_string() } else { format!("%{b:02X}") })
                         .collect();
                     let result = http.request_with(method, &path, body, &[("X-Audit-Log-Reason", reason)]).await.map_err(|e| format!("{e:#}"));
+                    em.emit(Event::Api { tag, result });
+                });
+            }
+            Command::ApiContext { tag, method, path, body, context } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    use base64::Engine;
+                    let header = base64::engine::general_purpose::STANDARD.encode(context.to_string());
+                    let result = http.request_with(method, &path, body, &[("X-Context-Properties", header)]).await.map_err(|e| format!("{e:#}"));
                     em.emit(Event::Api { tag, result });
                 });
             }

@@ -433,6 +433,10 @@ pub struct RustCord {
     pub add_server: Option<crate::ui::add_server::AddServer>,
     /// A server just created or joined: opened once the gateway delivers it.
     pub open_when_joined: Option<Id>,
+    /// Discover (Discord's server discovery) while it's open.
+    pub discover: Option<crate::ui::discover::Discover>,
+    /// Discover's server lists and the server being previewed from it.
+    pub discovery: crate::ui::discover::Discovery,
     /// This gateway session's ID (READY), which Discord's client sends when
     /// accepting an invite.
     pub gateway_session: Option<String>,
@@ -850,6 +854,8 @@ impl RustCord {
             server_dialog: None,
             add_server: None,
             open_when_joined: None,
+            discover: None,
+            discovery: Default::default(),
             gateway_session: None,
             invite: None,
             requests_open: false,
@@ -1401,6 +1407,8 @@ impl RustCord {
         self.server_dialog = None;
         self.add_server = None;
         self.open_when_joined = None;
+        self.discover = None;
+        self.discovery = Default::default();
         self.gateway_session = None;
         self.invite = None;
         self.request_preview = None;
@@ -1963,6 +1971,8 @@ impl RustCord {
         match name {
             "READY" => {
                 self.gateway_session = d["session_id"].as_str().map(String::from);
+                // A preview ends with the session that started it.
+                self.discovery.session_ended();
                 // Discord's sounds: from the cache, or fetched from Discord now.
                 for url in self.audio.load_cues() {
                     self.backend.send(Command::FetchBytes(url));
@@ -2313,6 +2323,7 @@ impl RustCord {
     // ---- navigation ---------------------------------------------------------
 
     pub fn select_guild(&mut self, guild: Option<Id>) {
+        self.discover = None;
         self.current_guild = guild;
         // (One you can see, and not a kind the channel list leaves out, e.g.
         // the server hub; and still in this server.)
@@ -2380,6 +2391,9 @@ impl RustCord {
     }
 
     pub fn select_channel(&mut self, channel: Option<Id>) {
+        if channel.is_some() {
+            self.discover = None;
+        }
         if self.current_channel != channel {
             // (Switching channels is using Discord, for being away.)
             crate::presence::active();
@@ -3197,6 +3211,13 @@ impl RustCord {
         self.backend.send(Command::ApiReason { tag: tag.to_string(), method, path: path.into(), body, reason: reason.to_string() });
     }
 
+    /// [`Self::api`] with Discord's `X-Context-Properties` (`context`).
+    pub fn api_context(&mut self, tag: &str, method: reqwest::Method, path: impl Into<String>, body: Option<Value>, context: Value) {
+        self.api_results.remove(tag);
+        self.api_pending.insert(tag.to_string());
+        self.backend.send(Command::ApiContext { tag: tag.to_string(), method, path: path.into(), body, context });
+    }
+
     /// A multipart upload (stickers, soundboard sounds): `fields` as text
     /// parts plus `file` = (file name, bytes, MIME type). Answer under `tag`.
     pub fn api_upload(&mut self, tag: &str, path: impl Into<String>, fields: Vec<(String, String)>, file: (String, Vec<u8>, String)) {
@@ -3507,10 +3528,15 @@ impl RustCord {
         self.ctx.memory_mut(|mem| mem.request_focus(egui::Id::new(("composer", channel.0))));
     }
 
-    /// Add your reaction if you haven't reacted with this emoji, else remove it.
-    pub fn toggle_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+    /// Add your reaction if you haven't reacted with this emoji, else remove
+    /// it. In a server you only preview, Discord's "join first" popout opens
+    /// instead. True when it was sent.
+    pub fn toggle_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) -> bool {
+        if self.join_first(channel, crate::ui::discover::JoinAsk::React) {
+            return false;
+        }
         let emoji = as_discord_spells(emoji);
-        let Some(m) = self.store.message(channel, msg) else { return };
+        let Some(m) = self.store.message(channel, msg) else { return false };
         let mine = m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji));
         if !mine {
             self.track_reaction(&emoji);
@@ -3518,6 +3544,7 @@ impl RustCord {
         // Shown at once; taken back if Discord refuses (ReactFailed).
         self.store.my_reaction(channel, msg, emoji.clone(), !mine);
         self.backend.send(Command::React { channel, msg, emoji, add: !mine });
+        true
     }
 
     pub fn start_edit(&mut self, channel: Id, msg: Id) {

@@ -955,6 +955,7 @@ impl RustCord {
     fn add_friend_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         let mut send = false;
+        let mut explore = false;
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(30.0, 20.0))).show_inside(ui, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Add Friend")).font(strong(20.0)).color(t.header_primary));
             ui.add_space(8.0);
@@ -1002,10 +1003,12 @@ impl RustCord {
             ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::SEARCH, icon_font(16.0), Color32::WHITE);
             ui.painter().text(pos2(tile.right() + 12.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Explore Discoverable Servers"), strong(15.0), t.header_primary);
             ui.painter().text(pos2(rect.right() - 16.0, rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(12.0), t.interactive_normal);
-            if resp.on_hover_text(crate::i18n::tr("Opens on discord.com")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/discovery/servers"));
-            }
+            explore = resp.clicked();
         });
+        if explore {
+            self.open_discover();
+            return;
+        }
         let name = self.add_friend_input.trim().to_string();
         if send && !name.is_empty() {
             self.backend.send(crate::backend::Command::SendFriendRequest { name, captcha: None });

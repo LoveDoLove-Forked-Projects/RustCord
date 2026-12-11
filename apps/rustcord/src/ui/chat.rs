@@ -859,6 +859,10 @@ impl RustCord {
             Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't open the thread: {error}", &[("error", &e)]), true),
             None => {}
         }
+        if self.discover.is_some() {
+            self.discover_ui(ui);
+            return;
+        }
         let t = self.theme.clone();
         if self.current_guild.is_none() && (self.friends_open || self.current_channel.is_none()) {
             if self.requests_open {
@@ -1053,13 +1057,16 @@ impl RustCord {
                             }
                             start_call = header_icon(ui, &t, icon::PHONE_CALL, in_call, if in_call { crate::i18n::tr("Show Call") } else { crate::i18n::tr("Start Voice Call") }).clicked();
                         }
-                        // Discord's bell: mute the channel, or change its notifications.
-                        if channel.guild_id.is_some() {
-                            let kind = super::voice_menu::VoiceMenuKind::Notify(ch);
-                            let muted = self.store.muted_channels.contains(&ch);
-                            let r = header_icon(ui, &t, if muted { icon::BELL_SLASH } else { icon::BELL }, self.voice_menu_open(kind), crate::i18n::tr("Notification Settings"));
-                            if r.clicked() {
-                                open_notify = Some(r.rect);
+                        // Discord's bell: mute the channel, or change its notifications
+                        // (not in a server you only preview, where Discord has none).
+                        if let Some(g) = channel.guild_id {
+                            if !self.store.lurking.contains(&g) {
+                                let kind = super::voice_menu::VoiceMenuKind::Notify(ch);
+                                let muted = self.store.muted_channels.contains(&ch);
+                                let r = header_icon(ui, &t, if muted { icon::BELL_SLASH } else { icon::BELL }, self.voice_menu_open(kind), crate::i18n::tr("Notification Settings"));
+                                if r.clicked() {
+                                    open_notify = Some(r.rect);
+                                }
                             }
                             // (Right to left: Threads sits before the bell.)
                             if !channel_kind::is_thread(channel.kind) && !is_forum {
@@ -1203,10 +1210,11 @@ impl RustCord {
                 .show_inside(ui, |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
                     ui.painter().rect(rect, 8.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
+                    let lurking = channel.guild_id.is_some_and(|g| self.store.lurking.contains(&g));
                     ui.painter().text(
                         pos2(rect.left() + 16.0, rect.center().y),
                         Align2::LEFT_CENTER,
-                        crate::i18n::tr("You do not have permission to send messages in this channel."),
+                        crate::i18n::tr(if lurking { "You are in preview mode. Join this server to talk." } else { "You do not have permission to send messages in this channel." }),
                         egui::FontId::proportional(15.0),
                         t.text_muted,
                     );
@@ -1429,10 +1437,12 @@ impl RustCord {
                 }
             }
             UiAction::React { channel, msg, emoji } => {
-                if let Some(name) = emoji.name.as_deref().filter(|_| emoji.id.is_none()) {
-                    self.use_emoji(name);
+                let name = emoji.name.clone().filter(|_| emoji.id.is_none());
+                if self.toggle_reaction(channel, msg, emoji) {
+                    if let Some(name) = name {
+                        self.use_emoji(&name);
+                    }
                 }
-                self.toggle_reaction(channel, msg, emoji)
             }
             UiAction::Reply { channel, msg } => self.start_reply(channel, msg),
             UiAction::StartEdit { channel, msg } => self.start_edit(channel, msg),
@@ -1492,6 +1502,10 @@ impl RustCord {
             }
             UiAction::OpenReactions { channel, msg, emoji } => self.open_reactions(channel, msg, Some(&emoji)),
             UiAction::FetchReactors { channel, msg, emoji, count } => {
+                // (Discord web doesn't ask who reacted in a server you only preview.)
+                if self.store.lurking_in(channel) {
+                    return;
+                }
                 let tag = reactors_tag(msg, &emoji, count);
                 let name = emoji.name.clone().unwrap_or_default();
                 let spec = match emoji.id {

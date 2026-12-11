@@ -1062,6 +1062,12 @@ impl RustCord {
         // (Picking a voice channel is using Discord, for being away.)
         crate::presence::active();
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        // A server you're previewing can't be talked in (Discord's client
+        // allows a lurker no Connect).
+        if guild.is_some_and(|g| self.store.lurking.contains(&g)) {
+            self.toast(crate::i18n::tr("You are in preview mode. Join this server to talk."), true);
+            return;
+        }
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
             return;

@@ -213,8 +213,9 @@ impl RustCord {
     /// interaction of type 3, like the official client sends.
     pub(super) fn start_interaction(&mut self, channel: Id, msg: Id, component_type: u8, custom_id: String, values: Option<Vec<String>>) {
         self.open_select = None;
-        // One at a time, as in Discord (the controls are off meanwhile).
-        if self.interaction.is_some() {
+        // One at a time, as in Discord (the controls are off meanwhile), and
+        // none in a server you only preview (they're off there too).
+        if self.interaction.is_some() || self.store.lurking_in(channel) {
             return;
         }
         let Some(m) = self.store.message(channel, msg) else { return };

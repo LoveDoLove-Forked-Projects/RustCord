@@ -267,6 +267,12 @@ impl RustCord {
     /// The right-click menu's rows for `g`, from your permissions and settings.
     fn guild_menu_rows(&self, g: Id) -> Vec<Row> {
         let Some(gs) = self.store.guilds.get(&g) else { return Vec::new() };
+        // A server you only preview: Leave Server (and its ID) alone, like
+        // Discord's menu there; nothing else of it may change.
+        if self.store.lurking.contains(&g) {
+            let leave = Row::Item { glyph: None, label: "Leave Server".into(), sub: None, act: GuildAct::Leave, danger: true, enabled: true };
+            return vec![leave, Row::Sep, item(Some(icon::ID), "Copy Server ID", GuildAct::CopyId)];
+        }
         let perms = self.store.guild_perms(g);
         let has = |p: u64| perms & p != 0;
         let owner = gs.guild.owner_id.is_some() && gs.guild.owner_id == self.store.me_id();
@@ -447,6 +453,12 @@ impl RustCord {
                 self.guild_dialog = Some(GuildDialog::ReportRaid { guild: g, picked: Vec::new() });
             }
             GuildAct::Move(to) => self.move_guild(g, to),
+            // (A server you only preview is left at once, back to Discover, as
+            // Discord's client leaves it.)
+            GuildAct::Leave if self.store.lurking.contains(&g) => {
+                self.stop_lurking(g);
+                self.open_discover();
+            }
             GuildAct::Leave => self.server_dialog = Some(crate::features::ServerDialog::LeaveServer { guild: g }),
             GuildAct::CopyId => {
                 self.ctx.copy_text(g.to_string());

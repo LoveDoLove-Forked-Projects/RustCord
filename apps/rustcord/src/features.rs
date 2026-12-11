@@ -1044,7 +1044,11 @@ impl RustCord {
     }
 
     /// Add your reaction (never removes; the picker and menu always add).
+    /// Not in a server you only preview (they're hidden there, as in Discord).
     pub fn add_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+        if self.join_first(channel, crate::ui::discover::JoinAsk::React) {
+            return;
+        }
         let emoji = crate::app::as_discord_spells(emoji);
         let already = self
             .store

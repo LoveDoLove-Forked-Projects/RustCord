@@ -913,8 +913,13 @@ impl RustCord {
     }
 
     /// Vote (or take your votes back with an empty list): shown at once,
-    /// put back if Discord refuses.
+    /// put back if Discord refuses. In a server you only preview, Discord's
+    /// alert asks you to join first instead.
     pub(super) fn vote_poll(&mut self, ch: Id, msg: Id, answers: Vec<u32>) {
+        let ask = if answers.is_empty() { super::discover::JoinAsk::RemoveVote } else { super::discover::JoinAsk::Vote };
+        if self.join_first(ch, ask) {
+            return;
+        }
         let before = self.set_poll_answers(ch, msg, &answers);
         self.poll_undo.push((ch, msg, before));
         let ids: Vec<String> = answers.iter().map(|a| a.to_string()).collect();

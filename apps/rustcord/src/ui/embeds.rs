@@ -1076,7 +1076,7 @@ impl RustCord {
                 });
             }
             2 => {
-                if let Some(a) = component_button(ui, t, m, c, self.interaction_state(m.id, c.custom_id.as_deref())) {
+                if let Some(a) = component_button(ui, t, m, c, self.interaction_state(m.id, c.custom_id.as_deref()), self.store.lurking_in(m.channel_id)) {
                     actions.push(a);
                 }
             }
@@ -1199,7 +1199,7 @@ impl RustCord {
         let w = ui.available_width().min(400.0);
         let custom_id = c.custom_id.clone().unwrap_or_default();
         let waiting = self.interaction_state(m.id, Some(&custom_id));
-        let off = c.disabled || waiting.is_some();
+        let off = control_off(c, waiting.is_some(), self.store.lurking_in(m.channel_id));
         let fade = if off { 0.5 } else { 1.0 };
         let current = c.options.iter().find(|o| o.default);
         let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| crate::i18n::tr("Make a selection").into());
@@ -1478,17 +1478,26 @@ struct ListedMenu {
     options: Arc<Vec<SelectOption>>,
 }
 
+/// Whether a bot's control is off: its own `disabled`, or one that goes
+/// through the app (anything but a link button) while another interaction
+/// is on its way or in a server you only preview, as Discord's are.
+fn control_off(c: &Component, waiting: bool, previewing: bool) -> bool {
+    let link = c.kind == 2 && c.style == Some(5);
+    c.disabled || ((waiting || previewing) && !link)
+}
+
 /// A bot button as Discord draws it: 32 px tall, 12 px at the sides, 14 px
 /// medium label, a 19 px emoji 4 px before it, an external-link mark on
 /// link buttons, half faded when disabled. `waiting` is the message's
 /// interaction in flight: three dots on the button that was clicked
-/// (`Some(true)`), the others off until the app answers.
-fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Component, waiting: Option<bool>) -> Option<UiAction> {
+/// (`Some(true)`), the others off until the app answers. `previewing`: in
+/// a server you only preview, where only link buttons work.
+fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Component, waiting: Option<bool>, previewing: bool) -> Option<UiAction> {
     let style = c.style.unwrap_or(2);
     let label = c.label.clone().unwrap_or_default();
     let emoji = c.emoji.as_ref().and_then(emoji_url);
     let link = style == 5;
-    let off = c.disabled || (waiting.is_some() && !link);
+    let off = control_off(c, waiting.is_some(), previewing);
     let g = ui.painter().layout_no_wrap(label.clone(), crate::style::medium(14.0), Color32::PLACEHOLDER);
     let mut content_w = g.size().x;
     if emoji.is_some() {
@@ -1544,4 +1553,27 @@ fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Compo
         custom_id: c.custom_id.clone().unwrap_or_default(),
         values: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Discord's component states: in a server you only preview (or while an
+    /// interaction is on its way) buttons and select menus are off; link
+    /// buttons still open their link.
+    #[test]
+    fn controls_that_reach_the_app_are_off_in_preview_mode() {
+        let c = |v: serde_json::Value| serde_json::from_value::<Component>(v).unwrap();
+        let button = c(serde_json::json!({ "type": 2, "style": 1, "custom_id": "a" }));
+        let link = c(serde_json::json!({ "type": 2, "style": 5, "url": "https://example.com" }));
+        let select = c(serde_json::json!({ "type": 3, "custom_id": "s", "options": [] }));
+        for x in [&button, &select] {
+            assert!(control_off(x, false, true) && control_off(x, true, false));
+            assert!(!control_off(x, false, false));
+        }
+        assert!(!control_off(&link, true, true));
+        let disabled = c(serde_json::json!({ "type": 2, "style": 5, "url": "https://example.com", "disabled": true }));
+        assert!(control_off(&disabled, false, false));
+    }
 }

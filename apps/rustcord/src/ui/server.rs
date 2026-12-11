@@ -69,6 +69,7 @@ impl RustCord {
         let threads = self.store.channels.values().any(|c| c.guild_id == Some(guild) && channel_kind::is_thread(c.kind) && !c.archived());
         // Security Actions / Report Raid: Community servers, moderators.
         let moderator = community && has(super::guild_menu::INCIDENT_PERMS);
+        let lurking = self.store.lurking.contains(&guild);
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
         let medium14 = crate::style::medium(14.0);
@@ -123,6 +124,14 @@ impl RustCord {
                                 picked = Some(act);
                             }
                         };
+                        // A server you only preview: Discord's GuildHeaderPopout
+                        // offers Leave Server alone there (and the ID).
+                        if lurking {
+                            pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
+                            sep(ui);
+                            pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                            return;
+                        }
 
                         pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
                         // The tag's chip in front of "Server Tag".
@@ -327,7 +336,12 @@ impl RustCord {
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(Button::new(bold(tr("Leave Server")).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            self.backend.send(Command::LeaveGuild(guild));
+                            // (A server you're previewing is left as Discord's client leaves it.)
+                            if self.store.lurking.contains(&guild) {
+                                self.stop_lurking(guild);
+                            } else {
+                                self.backend.send(Command::LeaveGuild(guild));
+                            }
                             done = true;
                         }
                         if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

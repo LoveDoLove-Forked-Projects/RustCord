@@ -2459,7 +2459,8 @@ impl RustCord {
         } else {
             web(ui, t, "Show spoiler content", "On click, on servers I moderate, or always.");
         }
-        soon(ui, t, "Open threads in split view", "");
+        // Discord's TextAndImagesSettings.use_thread_sidebar (on unless set).
+        self.proto_toggle(ui, t, &[6, 3], "Open threads in split view", "", false, true, true);
         if let Some(v) = toggle_row(ui, t, "Show user avatars", "Show a small avatar beside each name in the Compact chat display (Accessibility → Chat Message Display).", self.prefs.compact_avatars) {
             self.prefs.compact_avatars = v;
             self.save_prefs();

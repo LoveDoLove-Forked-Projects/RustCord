@@ -379,7 +379,7 @@ impl RustCord {
                     });
             });
         if let Some(id) = open {
-            self.select_channel(Some(id));
+            self.open_thread(id);
             close = true;
         }
         if create {

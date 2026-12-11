@@ -348,6 +348,8 @@ pub struct RustCord {
     pub dev_wave: Option<(Id, bool)>,
     /// The header's Threads popout: (channel, anchor, frame opened).
     pub threads_popout: Option<(Id, Pos2, u64)>,
+    /// A thread open beside its channel ("Open threads in split view").
+    pub thread_panel: Option<Id>,
     /// Each channel's older threads for the Threads popout, this session.
     pub older_threads: HashMap<Id, crate::features::OlderThreads>,
     /// The forum channel that's open: its posts, filters and New Post form.
@@ -795,6 +797,7 @@ impl RustCord {
             relationship_busy: Default::default(),
             dev_wave: None,
             threads_popout: None,
+            thread_panel: None,
             older_threads: Default::default(),
             forum: Default::default(),
             markup_semibold: Default::default(),
@@ -1360,6 +1363,7 @@ impl RustCord {
         self.pins = None;
         self.pin_confirm = None;
         self.threads_popout = None;
+        self.thread_panel = None;
         self.interaction = None;
         self.interaction_failed = None;
         self.bot_modal = None;
@@ -2349,6 +2353,7 @@ impl RustCord {
             self.context_menu = None;
             self.emoji_picker = None;
             self.profile = None;
+            self.thread_panel = None;
             // Leaving a channel clears its "Mark Unread" line.
             if let Some(old) = self.current_channel {
                 self.unread_marker.remove(&old);
@@ -3228,10 +3233,19 @@ impl RustCord {
     }
 
     /// Mark the open channel read (and tell Discord), like the official client
-    /// does while you're looking at it. Throttled; skipped after "Mark Unread".
+    /// does while you're looking at it, and a thread open beside it the same
+    /// way. Throttled; skipped after "Mark Unread".
     fn auto_ack(&mut self, ctx: &egui::Context) {
-        let Some(ch) = self.current_channel else { return };
-        if self.screen != Screen::Main || !ctx.input(|i| i.focused) || self.unread_marker.contains_key(&ch) {
+        if self.screen != Screen::Main || !ctx.input(|i| i.focused) {
+            return;
+        }
+        for ch in [self.current_channel, self.split_thread()].into_iter().flatten() {
+            self.auto_ack_one(ctx, ch);
+        }
+    }
+
+    fn auto_ack_one(&mut self, ctx: &egui::Context, ch: Id) {
+        if self.unread_marker.contains_key(&ch) {
             return;
         }
         if !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded) {

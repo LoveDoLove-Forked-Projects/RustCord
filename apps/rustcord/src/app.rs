@@ -59,6 +59,7 @@ pub enum SettingsTab {
     System,
     Language,
     ActivityPrivacy,
+    RegisteredGames,
     Connections,
     Developer,
     ProcessViewer,
@@ -475,6 +476,8 @@ pub struct RustCord {
     /// change held back by that limit is due.
     pub rpc_sends: std::collections::VecDeque<Instant>,
     pub rpc_due: Option<Instant>,
+    /// Detect Running Games (Settings → Experimental) and Registered Games.
+    pub games: crate::games::Games,
     /// When Spotify was last looked at (for "Listening to Spotify").
     pub spotify_at: Option<Instant>,
     /// The gateway session is new: what Spotify plays must be sent even if unchanged.
@@ -850,6 +853,7 @@ impl RustCord {
             rpc_sent: None,
             rpc_sends: Default::default(),
             rpc_due: None,
+            games: Default::default(),
             spotify_at: None,
             spotify_fresh: false,
             registry: HashMap::new(),
@@ -1840,6 +1844,12 @@ impl RustCord {
                 }
                 Err(e) => self.theme_status = crate::i18n::trf("Couldn't load {source}: {e}", &[("source", &source), ("e", &e)]),
             },
+            Event::DetectablesSaved(result) => {
+                if let Ok(games) = result {
+                    log::info!("games: Discord's list has {games} games for this system");
+                    self.games.list_saved();
+                }
+            }
             Event::Rpc(e) => {
                 match e {
                     crate::rpc::RpcEvent::Activity { socket, client_id, activity: Some(a) } => {
@@ -1927,6 +1937,7 @@ impl RustCord {
                 self.api_get_once("us:settings", "/users/@me/settings");
                 self.start_registry(false);
                 self.rpc_sent = None;
+                self.games.sent = None;
                 // (A new session starts with a bare presence: Spotify is told again.)
                 self.spotify_fresh = true;
                 self.spotify_at = None;
@@ -2704,6 +2715,7 @@ impl RustCord {
                     "settings-gifts" => SettingsTab::GiftInventory,
                     "settings-billing" => SettingsTab::Billing,
                     "settings-activity" => SettingsTab::ActivityPrivacy,
+                    "settings-games" => SettingsTab::RegisteredGames,
                     "settings-appearance" => SettingsTab::Appearance,
                     "settings-themes" => SettingsTab::Themes,
                     "settings-process" => SettingsTab::ProcessViewer,
@@ -4565,6 +4577,7 @@ impl eframe::App for RustCord {
         self.camera_tick();
         self.spotify_tick();
         self.rpc_tick();
+        self.games_tick();
         self.spotify_panel_tick(ctx);
         self.spam_warnings_tick();
         self.registry_tick();

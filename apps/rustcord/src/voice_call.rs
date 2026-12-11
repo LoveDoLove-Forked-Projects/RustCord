@@ -836,11 +836,13 @@ impl RustCord {
     /// likes, and each change can mean API requests (its name, its pictures) and a
     /// presence update. So, as Discord's own client does, at most 5 updates go out
     /// in 20 seconds (a change past that goes out when the limit allows, see
-    /// `rpc_tick`), with the 4 games that connected last.
+    /// `rpc_tick`), with the 4 games that connected last. The game detected
+    /// running is brought up to date first (`sync_detected_game`).
     pub fn sync_rpc_presence(&mut self) {
         const RPC_SENDS: usize = 5;
         const RPC_WINDOW: Duration = Duration::from_secs(20);
         const MAX_GAMES: usize = 4;
+        self.sync_detected_game();
         let share = self.discord_setting("show_current_game", true);
         let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
         now.reverse();

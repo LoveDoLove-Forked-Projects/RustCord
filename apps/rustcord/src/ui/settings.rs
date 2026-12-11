@@ -204,7 +204,7 @@ fn mfa_codes_drop_grouping_but_passwords_do_not() {
 }
 
 /// A group label inside a section (Discord: 16 px semibold, e.g. "Default Themes").
-fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
+pub(super) fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
     ui.add_space(8.0);
     ui.label(RichText::new(text).font(strong(16.0)).color(t.header_primary));
@@ -436,7 +436,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) ->
 }
 
 /// Small grey text under a group.
-fn note(ui: &mut Ui, t: &Theme, text: &str) {
+pub(super) fn note(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
     ui.add(egui::Label::new(RichText::new(text).size(14.0).color(t.text_muted)).wrap());
     ui.add_space(12.0);
@@ -444,7 +444,7 @@ fn note(ui: &mut Ui, t: &Theme, text: &str) {
 
 /// Discord's "Related Settings" card: an icon, a title and what's there, a
 /// chevron. True when clicked.
-fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc: &str) -> bool {
+pub(super) fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc: &str) -> bool {
     let (title, desc) = (crate::i18n::tr(title), crate::i18n::tr(desc));
     subheading(ui, t, "Related Settings");
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
@@ -591,7 +591,7 @@ pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Res
     action_button(ui, t, label, ButtonKind::Secondary)
 }
 
-fn primary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
+pub(super) fn primary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
     let label = crate::i18n::tr(label);
     action_button(ui, t, label, ButtonKind::Primary)
 }
@@ -651,6 +651,8 @@ const NAV: &[(&str, &[Page])] = &[
         "Games & Apps",
         &[
             page(SettingsTab::ActivityPrivacy, "Activity Privacy", "activity", &["What Activity I Share", "Where I Share Activity", "Activity Joining"]),
+            // (Listed while Detect Running Games is on, in Experimental.)
+            page(SettingsTab::RegisteredGames, "Registered Games", icon::GAME_CONTROLLER, &[]),
             page(SettingsTab::Connections, "Connected Apps", "connections", &["Connections", "Authorised Apps"]),
         ],
     ),
@@ -923,12 +925,16 @@ impl RustCord {
             let nav = Rect::from_min_max(pos2(side.left() + 13.0, search_rect.bottom() + 4.0), pos2(side.right() - 4.0, side.bottom() - 1.0));
             let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(Layout::top_down(Align::Min)));
             let mut logout = false;
+            let games_on = self.prefs.experiments.game_detection;
             ScrollArea::vertical().id_salt("settings_side").auto_shrink([false, false]).show(&mut sui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(8.0);
                 let mut first = true;
                 for (group, pages) in NAV {
-                    let hit = |p: &Page| q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q));
+                    let hit = |p: &Page| {
+                        (p.tab != SettingsTab::RegisteredGames || games_on)
+                            && (q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q)))
+                    };
                     if !pages.iter().any(hit) {
                         continue;
                     }
@@ -1063,6 +1069,7 @@ impl RustCord {
                             SettingsTab::System => self.system_tab(ui, &t),
                             SettingsTab::Language => self.language_tab(ui, &t),
                             SettingsTab::ActivityPrivacy => self.activity_tab(ui, &t),
+                            SettingsTab::RegisteredGames => self.registered_games_tab(ui, &t),
                             SettingsTab::Connections => self.connections_tab(ui, &t),
                             SettingsTab::Developer => self.developer_tab(ui, &t),
                             SettingsTab::ProcessViewer => self.process_viewer_tab(ui, &t),

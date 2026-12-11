@@ -58,6 +58,7 @@ pub mod autoscroll;
 pub mod add_server;
 pub mod request_log;
 mod experimental;
+mod registered_games;
 pub mod spam_warnings;
 pub mod leaving;
 pub mod spotify_player;

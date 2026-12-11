@@ -145,6 +145,10 @@ pub enum Command {
     /// The games' Rich Presence activities now (application ID, RPC activity):
     /// resolved (name, images) and put in your presence. Empty clears them.
     RpcActivities(Vec<(String, serde_json::Value)>),
+    /// The game detected running (`crate::games`) as a presence activity; None clears it.
+    DetectedGame(Option<serde_json::Value>),
+    /// Download Discord's list of detectable games (sending the saved list's ETag) and save it.
+    FetchDetectables(Option<String>),
     /// How loud one person plays (0.0–2.0; 0 for a local mute). Kept for later calls too.
     VoiceUserVolume { user: Id, volume: f32 },
     /// The call's outgoing voice bitrate (bit/s), from its channel.
@@ -240,6 +244,8 @@ pub enum Event {
     /// A DM channel object to switch to.
     DmOpened(serde_json::Value),
     Bytes { url: String, result: Result<std::sync::Arc<[u8]>, String> },
+    /// Discord's list of detectable games was saved (how many games it has here).
+    DetectablesSaved(Result<usize, String>),
     /// Account settings (folders, status, custom status) from settings-proto.
     Settings(discord::settings_proto::UserSettings),
     Pins { channel: Id, result: Result<Vec<Message>, String> },
@@ -1764,8 +1770,55 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::FetchTheme(url) => spawn_theme_fetch(http.plain_client().clone(), url, em.clone()),
+            Command::DetectedGame(game) => {
+                if let Ok(mut p) = presence.lock() {
+                    p.set_detected(game);
+                }
+            }
+            Command::FetchDetectables(etag) => {
+                let (client, em) = (http.plain_client().clone(), em.clone());
+                tokio::spawn(async move {
+                    let result = fetch_detectables(&client, etag).await;
+                    if let Err(e) = &result {
+                        log::warn!("games: Discord's list of games didn't arrive: {e}");
+                    }
+                    em.emit(Event::DetectablesSaved(result));
+                });
+            }
         }
     }
+}
+
+/// Discord's list of detectable games, as Discord's apps ask for it (with
+/// the saved list's ETag), read and saved off the async threads.
+async fn fetch_detectables(client: &reqwest::Client, etag: Option<String>) -> Result<usize, String> {
+    let url = crate::games::LIST_URL;
+    let sent = std::time::Instant::now();
+    let mut req = client.get(url);
+    if let Some(etag) = &etag {
+        req = req.header(reqwest::header::IF_NONE_MATCH, etag.as_str());
+    }
+    let mut resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        discord::reqlog::record_media("GET", url, sent, Some(304), 0, None);
+        return tokio::task::spawn_blocking(|| crate::games::save_list(None)).await.map_err(|e| e.to_string())?;
+    }
+    if !status.is_success() {
+        discord::reqlog::record_media("GET", url, sent, Some(status.as_u16()), 0, None);
+        return Err(format!("Discord answered {status}"));
+    }
+    let new_etag = resp.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(String::from);
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+        if body.len() + chunk.len() > crate::games::LIST_MAX_BYTES {
+            discord::reqlog::record_media("GET", url, sent, Some(status.as_u16()), body.len() as u64, Some("too big; not read".into()));
+            return Err("the list is too big".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    discord::reqlog::record_media("GET", url, sent, Some(status.as_u16()), body.len() as u64, None);
+    tokio::task::spawn_blocking(move || crate::games::save_list(Some((&body, new_etag.as_deref())))).await.map_err(|e| e.to_string())?
 }
 
 pub fn spawn_theme_fetch(client: reqwest::Client, url: String, em: Emitter) {

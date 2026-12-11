@@ -27,6 +27,79 @@ const FULL_BANNER_H: f32 = 140.0;
 /// Tells the effect on Settings → Profiles' card from the other cards' (`CardKind`).
 const EDITOR_EFFECT_SLOT: u8 = 4;
 
+/// Discord's "Clear after" for a custom status (web module 403918), in the
+/// order its dropdown lists them. "Today" is the same time tomorrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClearAfter {
+    Today,
+    Hours4,
+    Hour1,
+    Minutes30,
+    Never,
+}
+
+impl ClearAfter {
+    const ALL: [ClearAfter; 5] = [Self::Today, Self::Hours4, Self::Hour1, Self::Minutes30, Self::Never];
+
+    /// When a status set at `now` goes (None: it stays).
+    fn end(self, now: chrono::DateTime<chrono::Local>) -> Option<chrono::DateTime<chrono::Local>> {
+        match self {
+            Self::Today => now.checked_add_days(chrono::Days::new(1)),
+            Self::Hours4 => Some(now + chrono::Duration::hours(4)),
+            Self::Hour1 => Some(now + chrono::Duration::hours(1)),
+            Self::Minutes30 => Some(now + chrono::Duration::minutes(30)),
+            Self::Never => None,
+        }
+    }
+
+    /// What the dialog starts on, as Discord's does: Today for a new status,
+    /// "Don't clear" for one that stays, Today for one that goes on another
+    /// day, else the shortest choice that still covers the time it has left.
+    fn initial(status: Option<&CustomStatus>, now: chrono::DateTime<chrono::Local>) -> Self {
+        let Some(status) = status else { return Self::Today };
+        let Some(end) = status.expires_at_ms.and_then(|e| chrono::DateTime::from_timestamp_millis(e as i64)) else { return Self::Never };
+        if end.with_timezone(&chrono::Local).date_naive() != now.date_naive() {
+            return Self::Today;
+        }
+        let left = end.timestamp_millis() - now.timestamp_millis();
+        [Self::Minutes30, Self::Hour1, Self::Hours4]
+            .into_iter()
+            .find(|c| c.end(now).is_some_and(|e| left <= e.timestamp_millis() - now.timestamp_millis()))
+            .unwrap_or(Self::Today)
+    }
+
+    /// The end's time, "tomorrow at" it when that's another day.
+    fn when(end: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> (bool, String) {
+        (end.date_naive() == now.date_naive(), crate::dates::format(&end, crate::dates::Format::ClockTime))
+    }
+
+    /// A row of the list: "4 hours (6:30 PM)".
+    fn option_label(self, now: chrono::DateTime<chrono::Local>) -> String {
+        let length = match self {
+            Self::Today => crate::i18n::trf("{hours} hours", &[("hours", &24)]),
+            Self::Hours4 => crate::i18n::trf("{hours} hours", &[("hours", &4)]),
+            Self::Hour1 => crate::i18n::tr("1 hour").to_string(),
+            Self::Minutes30 => crate::i18n::trf("{minutes} minutes", &[("minutes", &30)]),
+            Self::Never => return crate::i18n::tr("Don't clear").to_string(),
+        };
+        let Some(end) = self.end(now) else { return length };
+        let time = match Self::when(end, now) {
+            (true, time) => time,
+            (false, time) => crate::i18n::trf("tomorrow at {time}", &[("time", &time)]),
+        };
+        format!("{length} ({time})")
+    }
+
+    /// The closed field: "Clear at 6:30 PM", "Clear tomorrow at 6:30 PM".
+    fn chosen_label(self, now: chrono::DateTime<chrono::Local>) -> String {
+        match self.end(now).map(|end| Self::when(end, now)) {
+            None => crate::i18n::tr("Don't clear").to_string(),
+            Some((true, time)) => crate::i18n::trf("Clear at {time}", &[("time", &time)]),
+            Some((false, time)) => crate::i18n::trf("Clear tomorrow at {time}", &[("time", &time)]),
+        }
+    }
+}
+
 /// Full profile tabs (`FullProfile::tab`).
 pub const TAB_ACTIVITY: u8 = 0;
 pub const TAB_FRIENDS: u8 = 1;
@@ -3014,9 +3087,20 @@ impl RustCord {
             ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
         });
-        let (mut save, mut cancel, mut clear) = (false, ctx.input(|i| i.key_pressed(Key::Escape)), false);
+        // (Escape with the "Clear after" list open closes just the list.)
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open());
+        let (mut save, mut cancel, mut clear) = (false, escape, false);
         // (Before the field below can change it.)
         let unchanged = text == self.store.my_custom.as_ref().map(|c| c.text.as_str()).unwrap_or_default();
+        // "Clear after": what the dialog started on, kept while it's open
+        // (the pass it was last shown in tells a dialog opened anew).
+        let now = chrono::Local::now();
+        let clear_id = egui::Id::new("custom_status_clear_after");
+        let pass = ctx.cumulative_pass_nr();
+        let mut clear_after = ctx
+            .data(|d| d.get_temp::<(ClearAfter, u64)>(clear_id))
+            .filter(|(_, shown)| shown + 1 >= pass)
+            .map_or_else(|| ClearAfter::initial(self.store.my_custom.as_ref(), now), |(c, _)| c);
         let area = egui::Area::new(egui::Id::new("custom_status_dialog"))
             .order(Order::Tooltip)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -3061,6 +3145,18 @@ impl RustCord {
                         });
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
+                            // Discord's "Clear after" dropdown, beside the buttons; its
+                            // first row only names it.
+                            super::select::Select::from_id_salt("custom_status_clear_after")
+                                .width(200.0)
+                                .height(6.0 * 40.0)
+                                .selected_text(clear_after.chosen_label(now))
+                                .show_ui(ui, |ui| {
+                                    super::select::note(ui, "Clear after");
+                                    for c in ClearAfter::ALL {
+                                        super::select::option_value(ui, &mut clear_after, c, c.option_label(now));
+                                    }
+                                });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 save |= ui.add(Button::new(bold(crate::i18n::tr("Save")).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 36.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                                 cancel |= ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
@@ -3080,7 +3176,7 @@ impl RustCord {
                 text,
                 emoji_name: now.as_ref().and_then(|c| c.emoji_name.clone()),
                 emoji_id: now.as_ref().and_then(|c| c.emoji_id),
-                expires_at_ms: None,
+                expires_at_ms: clear_after.end(chrono::Local::now()).and_then(|e| u64::try_from(e.timestamp_millis()).ok()),
                 label: None,
             });
             self.set_status(&st, cs);
@@ -3088,6 +3184,7 @@ impl RustCord {
             self.set_status(&st, None);
         } else if !cancel {
             self.custom_status_dialog = Some(text);
+            ctx.data_mut(|d| d.insert_temp(clear_id, (clear_after, pass)));
         }
     }
 
@@ -4442,6 +4539,30 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_status_clear_after_like_discord() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 5, 15, 30, 0).unwrap();
+        let ms = |c: ClearAfter| c.end(now).map(|e| e.timestamp_millis() - now.timestamp_millis());
+        assert_eq!(ms(ClearAfter::Never), None);
+        assert_eq!(ms(ClearAfter::Minutes30), Some(30 * 60_000));
+        assert_eq!(ms(ClearAfter::Hours4), Some(4 * 3_600_000));
+        // "Today" is the same time tomorrow.
+        let tomorrow = ClearAfter::Today.end(now).unwrap();
+        assert_eq!(tomorrow.date_naive(), now.date_naive().succ_opt().unwrap());
+        assert_eq!(tomorrow.time(), now.time());
+
+        // Where the dialog starts.
+        let status = |end: Option<chrono::DateTime<chrono::Local>>| CustomStatus { text: "hi".into(), expires_at_ms: end.map(|e| e.timestamp_millis() as u64), ..Default::default() };
+        assert_eq!(ClearAfter::initial(None, now), ClearAfter::Today);
+        assert_eq!(ClearAfter::initial(Some(&status(None)), now), ClearAfter::Never);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::minutes(20)))), now), ClearAfter::Minutes30);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::minutes(45)))), now), ClearAfter::Hour1);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(3)))), now), ClearAfter::Hours4);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(5)))), now), ClearAfter::Today);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(tomorrow))), now), ClearAfter::Today);
+    }
 
     #[test]
     fn status_replies_quote_like_discord() {

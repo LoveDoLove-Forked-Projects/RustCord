@@ -156,7 +156,10 @@ impl Select {
         };
         ctx.data_mut(|d| d.insert_temp(scroll_flag(), opening));
         let list_height = self.list_height;
-        let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(pos).constrain(true).show(&ctx, |ui| {
+        // Over dialogs: on their own level when that's above Foreground (a
+        // dialog drawn at Tooltip level, such as the custom status one).
+        let order = ui.layer_id().order.max(Order::Foreground);
+        let area = egui::Area::new(id).order(order).fixed_pos(pos).constrain(true).show(&ctx, |ui| {
             Frame::none()
                 .fill(t.bg_floating)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
@@ -274,13 +277,18 @@ mod tests {
     /// select at its top left, with the pointer at `at` and the button going
     /// down or up there when `pressed` says so.
     fn frame(ctx: &Context, at: Pos2, pressed: Option<bool>) {
+        frame_at(ctx, Order::Foreground, at, pressed);
+    }
+
+    /// [`frame`] with the dialog on layer level `order`.
+    fn frame_at(ctx: &Context, order: Order, at: Pos2, pressed: Option<bool>) {
         let mut events = vec![Event::PointerMoved(at)];
         if let Some(pressed) = pressed {
             events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
         }
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
         let _ = ctx.run(input, |ctx| {
-            Area::new(egui::Id::new("dialog")).order(Order::Foreground).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
+            Area::new(egui::Id::new("dialog")).order(order).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
                 ui.set_min_size(vec2(600.0, 500.0));
                 Select::from_id_salt("pick").width(200.0).selected_text("One").show_ui(ui, |ui| {
                     option(ui, true, "One");
@@ -315,5 +323,20 @@ mod tests {
         frame(&ctx, off, Some(false));
         frame(&ctx, off, None);
         assert!(!ctx.memory(|m| m.any_popup_open()), "the click closed the list");
+    }
+
+    /// A dialog drawn at Tooltip level (the custom status one): its list
+    /// opens over it, not under it.
+    #[test]
+    fn the_list_opens_over_a_tooltip_level_dialog() {
+        let ctx = Context::default();
+        crate::style::install_fonts(&ctx);
+        let field = pos2(100.0, 20.0);
+        for pressed in [None, None, Some(true), Some(false), None] {
+            frame_at(&ctx, Order::Tooltip, field, pressed);
+        }
+        assert!(ctx.memory(|m| m.any_popup_open()), "the click opened the list");
+        let on_list = pos2(100.0, 70.0);
+        assert!(ctx.layer_id_at(on_list).is_some_and(|l| l.id != egui::Id::new("dialog")), "the list is on top of the dialog");
     }
 }

@@ -524,7 +524,7 @@ fn gradient_disc(painter: &egui::Painter, center: Pos2, radius: f32, top: Color3
 
 /// What a reply's quoted line says in place of text, like Discord: nothing
 /// to quote but a sticker or an attachment / media link.
-fn reply_placeholder(r: &Message) -> Option<&'static str> {
+pub(super) fn reply_placeholder(r: &Message) -> Option<&'static str> {
     if r.is_voice_message() {
         return Some(crate::i18n::tr("Click to see voice message"));
     }

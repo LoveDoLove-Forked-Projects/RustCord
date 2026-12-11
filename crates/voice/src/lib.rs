@@ -1534,7 +1534,7 @@ mod tests {
         drop(watch);
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
         // The watch's audio input left the call's mix with it.
-        assert!(handle.shared.streams.mix(None, true, false).is_none());
+        assert!(handle.shared.streams.mix(None, true, false, false).is_none());
     }
 
     #[test]

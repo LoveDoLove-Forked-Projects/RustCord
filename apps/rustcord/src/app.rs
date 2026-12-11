@@ -1381,6 +1381,9 @@ impl RustCord {
         self.custom_status_dialog = None;
         // (Its Set Status would go out with the next account's token.)
         self.voice_status = None;
+        self.voice_ui.hide_own_video_alert = None;
+        // (The last account's messages.)
+        self.golive_ui.message_previews = Default::default();
         self.reactions_dialog = None;
         self.viewer = None;
         self.tag_popout = None;
@@ -2136,6 +2139,8 @@ impl RustCord {
                     c.last_message_id = Some(msg.id);
                 }
                 self.store.typing_stop(channel, author);
+                // The call view's "Show New Message Previews" (live messages only).
+                self.offer_message_preview(&msg);
                 self.store.insert_message(msg);
                 if Some(author) == self.store.me_id() {
                     // Your own messages never make a channel unread.
@@ -3735,7 +3740,19 @@ impl RustCord {
             Some(g) => format!("{who} (#{}, {})", self.store.channel_name(channel), g.guild.name),
             None => who.to_string(),
         };
-        // Mentions as Discord's notifications show them, not as raw <@id>.
+        let body = self.readable_mentions(guild, channel, text);
+        let body = if body.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { body };
+        self.notified = Some((guild, channel));
+        crate::tray::notify(&title, &body);
+        // Discord flashes the taskbar button along with the notification
+        // ("Enable Taskbar Flashing"); not while RustCord is the window in use.
+        if self.prefs.taskbar_flashing && !self.ctx.input(|i| i.focused) {
+            crate::tray::flash_taskbar(self.hwnd);
+        }
+    }
+
+    /// Mentions as Discord's notifications show them ("@name"), not as raw `<@id>`.
+    pub(crate) fn readable_mentions(&self, guild: Option<Id>, channel: Id, text: &str) -> String {
         let mut body = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(i) = rest.find("<@") {
@@ -3758,14 +3775,7 @@ impl RustCord {
             }
         }
         body.push_str(rest);
-        let body = if body.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { body };
-        self.notified = Some((guild, channel));
-        crate::tray::notify(&title, &body);
-        // Discord flashes the taskbar button along with the notification
-        // ("Enable Taskbar Flashing"); not while RustCord is the window in use.
-        if self.prefs.taskbar_flashing && !self.ctx.input(|i| i.focused) {
-            crate::tray::flash_taskbar(self.hwnd);
-        }
+        body
     }
 
     /// The taskbar button's badge, or the Dock icon's on macOS (Settings →

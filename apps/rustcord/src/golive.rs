@@ -106,9 +106,22 @@ pub struct Watching {
     seq: u64,
     pub size: (u32, u32),
     pub volume: f32,
+    /// Muted for you (the stream's "Mute"); `volume` stays for unmuting.
+    pub muted: bool,
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
+}
+
+impl Watching {
+    /// What its audio plays at: its volume, or nothing while muted.
+    fn playback_volume(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.volume
+        }
+    }
 }
 
 /// The channel list's "Streaming Now" card.
@@ -157,6 +170,8 @@ pub struct GoLiveUi {
     pub stream_grid: bool,
     /// Go Live waits for the desktop's own screen picker.
     pub picking: Option<Picking>,
+    /// The call's "Show New Message Previews".
+    pub message_previews: MessagePreviews,
 }
 
 /// Go Live while the desktop's screen picker is open (Linux): Discord hears of the stream
@@ -178,12 +193,50 @@ impl Drop for Picking {
     }
 }
 
+/// Discord's "Show New Message Previews" (its call chat toasts): the newest
+/// messages to arrive in the chat of the voice channel you're in, up to three,
+/// over the call until 10 s after the last one (and while the pointer is on
+/// them). Only what arrives live: nothing is fetched for them (`ui/call.rs`).
+#[derive(Default)]
+pub struct MessagePreviews {
+    pub(crate) channel: Option<Id>,
+    /// Oldest first: (message, author's avatar, its first line or what it holds).
+    pub(crate) shown: Vec<(Id, String, String)>,
+    pub(crate) until: Option<Instant>,
+    /// Where they were drawn last (the pointer there keeps them).
+    pub(crate) drawn: Option<Rect>,
+}
+
+impl MessagePreviews {
+    const MAX: usize = 3;
+    const LINGER: Duration = Duration::from_secs(10);
+
+    pub fn push(&mut self, m: &discord::model::Message, text: String) {
+        if self.channel != Some(m.channel_id) {
+            self.shown.clear();
+            self.channel = Some(m.channel_id);
+        }
+        if self.shown.len() == Self::MAX {
+            self.shown.remove(0);
+        }
+        self.shown.push((m.id, m.author.avatar_or_default(64), text));
+        self.until = Some(Instant::now() + Self::LINGER);
+    }
+
+    pub fn clear(&mut self) {
+        self.shown.clear();
+        self.until = None;
+        self.drawn = None;
+    }
+}
+
 /// What happened to one stream on the stage this frame.
 #[derive(Default)]
 struct StreamCell {
     double_clicked: bool,
     close: bool,
     menu_at: Option<egui::Pos2>,
+    toggle_mute: bool,
 }
 
 /// Discord's Go Live window: the monitors and windows you can share, with a
@@ -247,6 +300,51 @@ pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>
 pub(crate) fn fit(outer: Rect, w: f32, h: f32) -> Rect {
     let scale = (outer.width() / w.max(1.0)).min(outer.height() / h.max(1.0));
     Rect::from_center_size(outer.center(), vec2(w * scale, h * scale))
+}
+
+/// Discord's speaker with a cross (a stream muted for you).
+pub const SPEAKER_OFF: &str = "\u{E74F}";
+/// Discord's EyeIcon (in `fonts/discord-icons.ttf`).
+const EYE: &str = "\u{F100D}";
+
+/// Discord's EyePlusIcon ("Start watching multiple streams"): an eye with a
+/// small plus at its lower right.
+pub(crate) fn paint_eye_plus(p: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) {
+    p.text(center - vec2(size * 0.12, size * 0.08), Align2::CENTER_CENTER, EYE, icon_font(size * 0.85), color);
+    p.text(center + vec2(size * 0.34, size * 0.3), Align2::CENTER_CENTER, crate::style::icon::ADD, icon_font(size * 0.5), color);
+}
+
+/// The hover buttons on a stream with its picture up, bottom-right like
+/// Discord's: "Options" (the stream's menu) and Mute / Unmute. Mute also shows
+/// while muted, and on a small stream only then. Returns (Mute clicked,
+/// Options clicked at).
+pub(crate) fn stream_buttons(ui: &mut Ui, rect: Rect, streamer: Id, muted: bool, hovered: bool) -> (bool, Option<egui::Pos2>) {
+    let small = rect.height() < 130.0;
+    let mute = Rect::from_min_size(rect.right_bottom() - vec2(12.0 + 32.0, 12.0 + 32.0), vec2(32.0, 32.0));
+    let more = mute.translate(vec2(-40.0, 0.0));
+    let mut buttons: Vec<(Rect, &str, &str, &str)> = Vec::with_capacity(2);
+    if hovered && !small {
+        buttons.push((more, crate::style::icon::MORE, "Options", "stream_options"));
+    }
+    if (hovered && !small) || muted {
+        buttons.push((mute, if muted { SPEAKER_OFF } else { crate::style::icon::SPEAK }, if muted { "Unmute" } else { "Mute" }, "stream_mute"));
+    }
+    let (mut toggle, mut options) = (false, None);
+    for (b, glyph, tip, id) in buttons {
+        let tip = crate::i18n::tr(tip);
+        let r = ui.interact(b, egui::Id::new((id, streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        crate::ui::a11y(&r, egui::WidgetType::Button, tip);
+        ui.painter().rect_filled(b, 8.0, Color32::from_black_alpha(if r.hovered() { 220 } else { 170 }));
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), Color32::WHITE);
+        if r.on_hover_text(tip).clicked() {
+            if id == "stream_mute" {
+                toggle = true;
+            } else {
+                options = Some(b.left_top());
+            }
+        }
+    }
+    (toggle, options)
 }
 
 /// Discord's red "LIVE" pill; returns its width.
@@ -457,6 +555,16 @@ impl RustCord {
     /// otherwise it takes their place, on the stage. Already watching it:
     /// put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
+        self.watch_stream_with(streamer, false);
+    }
+
+    /// Discord's "Start watching multiple streams": `streamer`'s stream plays
+    /// beside the ones already open, whoever else is live.
+    pub fn watch_stream_beside(&mut self, streamer: Id) {
+        self.watch_stream_with(streamer, true);
+    }
+
+    fn watch_stream_with(&mut self, streamer: Id, force_multiple: bool) {
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join the voice channel to watch."), true);
             return;
@@ -469,7 +577,7 @@ impl RustCord {
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
-        let multiple = live >= 2;
+        let multiple = force_multiple || live >= 2;
         // Streams of a call you've left go first; one stream replaces another.
         let stop: Vec<Id> = self.watching.iter().filter(|w| !multiple || w.channel != channel).map(|w| w.streamer).collect();
         for s in stop {
@@ -495,6 +603,7 @@ impl RustCord {
             seq: 0,
             size: (16, 9),
             volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v / 100.0),
+            muted: self.voice_ui.prefs.stream_mutes.contains(&streamer.0),
             fullscreen: false,
             viewers: Vec::new(),
         });
@@ -681,7 +790,7 @@ impl RustCord {
             },
             (_, Some(h)) => match self.watching.iter_mut().find(|w| w.gen == gen) {
                 Some(w) => {
-                    h.set_volume(w.volume);
+                    h.set_volume(w.playback_volume());
                     w.handle = Some(h);
                 }
                 None => h.stop(),
@@ -867,6 +976,9 @@ impl RustCord {
         if let Some(at) = cell.menu_at {
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::Stream(focused), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
+        if cell.toggle_mute {
+            self.toggle_watch_mute(focused);
+        }
         Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
     }
 
@@ -877,7 +989,7 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
-        let (connected, size, tex, channel) = (w.connected, w.size, w.frame.clone(), w.channel);
+        let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.clone(), w.channel, w.muted);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hovered = ui.rect_contains_pointer(rect);
@@ -942,6 +1054,11 @@ impl RustCord {
                 out.close = r.on_hover_text(crate::i18n::tr("Stop Watching")).clicked();
             }
         }
+        if tex.is_some() {
+            let (toggle, options) = stream_buttons(ui, rect, streamer, muted, hovered);
+            out.toggle_mute = toggle;
+            out.menu_at = options;
+        }
         // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
         out.double_clicked = resp.double_clicked();
         if resp.secondary_clicked() {
@@ -969,7 +1086,7 @@ impl RustCord {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
         w.volume = v.clamp(0.0, 2.0);
         if let Some(h) = &w.handle {
-            h.set_volume(w.volume);
+            h.set_volume(w.playback_volume());
         }
         let percent = w.volume * 100.0;
         let volumes = &mut self.voice_ui.prefs.stream_volumes;
@@ -981,6 +1098,54 @@ impl RustCord {
         if save {
             self.voice_ui.changed();
         }
+    }
+
+    /// The stream's "Mute": `streamer`'s stream silent for you (or back),
+    /// remembered for their next stream like its volume.
+    pub fn toggle_watch_mute(&mut self, streamer: Id) {
+        let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
+        w.muted = !w.muted;
+        if let Some(h) = &w.handle {
+            h.set_volume(w.playback_volume());
+        }
+        let mutes = &mut self.voice_ui.prefs.stream_mutes;
+        if w.muted {
+            mutes.insert(streamer.0);
+        } else {
+            mutes.remove(&streamer.0);
+        }
+        self.voice_ui.changed();
+    }
+
+    /// Whether the user panel's Share Your Screen lists the streams you watch
+    /// (Discord's "Stop Watching — name"): any, unless the only one is on the stage.
+    pub fn offers_stop_watching(&self) -> bool {
+        let staged = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
+        match self.watching.as_slice() {
+            [] => false,
+            [only] => staged != Some(only.streamer),
+            _ => true,
+        }
+    }
+
+    /// Those rows: each stream you watch, with whose it is.
+    pub fn stop_watching_rows(&self) -> Vec<(Id, String)> {
+        if !self.offers_stop_watching() {
+            return Vec::new();
+        }
+        self.watching
+            .iter()
+            .map(|w| {
+                let gid = self.store.channels.get(&w.channel).and_then(|c| c.guild_id);
+                let name = self.store.nick_in(gid, Some(w.channel), w.streamer).or_else(|| self.store.users.get(&w.streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
+                (w.streamer, name)
+            })
+            .collect()
+    }
+
+    /// Whether `streamer`'s stream, which you watch, is muted for you.
+    pub fn watch_muted(&self, streamer: Id) -> bool {
+        self.watching.iter().any(|w| w.streamer == streamer && w.muted)
     }
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
@@ -1114,7 +1279,11 @@ impl RustCord {
         let preview = self.stream_preview(&key);
         let activity = self.stream_activity(streamer);
         let watching = self.watching.iter().any(|w| w.streamer == streamer);
+        // Already watching another stream of this call: Discord's "Start
+        // watching multiple streams" beside Watch Stream.
+        let offer_beside = !watching && self.watching.iter().any(|w| w.channel == channel);
         let mut watch = false;
+        let mut beside = false;
         let area = egui::Area::new(egui::Id::new("stream_card")).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
             Frame::none()
                 .fill(t.bg_floating)
@@ -1172,14 +1341,25 @@ impl RustCord {
                     }
                     ui.add_space(10.0);
                     let label = crate::i18n::tr(if watching { "Watching Stream" } else { "Watch Stream" });
-                    let b = ui.add_enabled(
-                        !watching,
-                        egui::Button::new(RichText::new(format!("{SCREEN}  {label}")).font(icon_font(14.0)).color(Color32::WHITE))
-                            .fill(if watching { overlay(0.12) } else { t.accent })
-                            .rounding(8.0)
-                            .min_size(vec2(256.0, 36.0)),
-                    );
-                    watch |= b.clicked();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let b = ui.add_enabled(
+                            !watching,
+                            egui::Button::new(RichText::new(format!("{SCREEN}  {label}")).font(icon_font(14.0)).color(Color32::WHITE))
+                                .fill(if watching { overlay(0.12) } else { t.accent })
+                                .rounding(8.0)
+                                .min_size(vec2(if offer_beside { 256.0 - 36.0 - 8.0 } else { 256.0 }, 36.0)),
+                        );
+                        watch |= b.clicked();
+                        if offer_beside {
+                            let tip = crate::i18n::tr("Start watching multiple streams");
+                            let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                            ui.painter().rect_filled(r, 8.0, if resp.hovered() { overlay(0.24) } else { overlay(0.16) });
+                            paint_eye_plus(ui.painter(), r.center(), 20.0, t.header_primary);
+                            crate::ui::a11y(&resp, egui::WidgetType::Button, tip);
+                            beside |= resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked();
+                        }
+                    });
                 });
         });
         let shown = area.response.rect;
@@ -1191,7 +1371,11 @@ impl RustCord {
             ctx.request_repaint_after(Duration::from_secs_f64((card.seen + CARD_GRACE - now).max(0.0) + 0.01));
         }
         self.golive_ui.card = Some(card);
-        if watch {
+        if beside {
+            self.golive_ui.card = None;
+            self.watch_stream_beside(streamer);
+            self.open_call_view_for(channel);
+        } else if watch {
             self.golive_ui.card = None;
             self.watch_from_list(streamer, channel);
         }

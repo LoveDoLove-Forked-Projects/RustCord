@@ -283,11 +283,16 @@ impl RustCord {
         }
     }
 
-    /// `user`'s camera picture in the call: yours from your camera, others' as they arrive
+    /// `user`'s camera picture in the call: yours from your camera (unless "Show My Own
+    /// Camera" is off: Discord's "Disable Video" on yourself), others' as they arrive
     /// (none for someone whose video you disabled).
     pub(crate) fn camera_picture(&mut self, ctx: &egui::Context, user: discord::model::Id) -> Option<egui::TextureHandle> {
         if Some(user) == self.store.me_id() {
-            self.camera_texture(ctx)
+            if self.voice_ui.video_disabled(user) {
+                None
+            } else {
+                self.camera_texture(ctx)
+            }
         } else if self.voice_ui.video_disabled(user) {
             self.camera.remote.remove(&user.0);
             None

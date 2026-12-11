@@ -251,6 +251,12 @@ pub struct VoicePrefs {
     pub user_volumes: std::collections::HashMap<u64, f32>,
     /// "Stream Volume" per streamer (0–200 %), kept for their next stream like Discord's.
     pub stream_volumes: std::collections::HashMap<u64, f32>,
+    /// Streamers whose stream plays silent for you (a stream's "Mute"), kept like the volume.
+    pub stream_mutes: HashSet<u64>,
+    /// Discord's "Stream Attenuation" (on by default): watched streams play lower while
+    /// someone else in the call talks, by `stream_attenuation_strength` percent (50 by default).
+    pub stream_attenuation: bool,
+    pub stream_attenuation_strength: f32,
     /// People muted for you only (Discord's local "Mute").
     pub local_mutes: HashSet<u64>,
     /// People whose soundboard sounds don't play for you ("Mute Soundboard").
@@ -259,6 +265,11 @@ pub struct VoicePrefs {
     pub disabled_videos: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
+    /// Voice channels whose call view doesn't show its chat's new messages (Discord's
+    /// "Show New Message Previews", on unless turned off for that channel).
+    pub message_previews_off: HashSet<u64>,
+    /// "Don't ask again" ticked in the "Are you sure?" that hiding your own camera asks.
+    pub skip_hide_own_video_alert: bool,
     /// Voice & Video "Stream Info Overlay" turned off: no Stream Info card on a hovered stream.
     pub hide_stream_info: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
@@ -330,10 +341,15 @@ impl Default for VoicePrefs {
             sounds: true,
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
+            stream_mutes: Default::default(),
+            stream_attenuation: true,
+            stream_attenuation_strength: 50.0,
             local_mutes: Default::default(),
             local_soundboard_mutes: Default::default(),
             disabled_videos: Default::default(),
             show_non_video: true,
+            message_previews_off: Default::default(),
+            skip_hide_own_video_alert: false,
             hide_stream_info: false,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
@@ -372,11 +388,14 @@ impl VoicePrefs {
         let old = std::mem::take(self);
         self.user_volumes = old.user_volumes;
         self.stream_volumes = old.stream_volumes;
+        self.stream_mutes = old.stream_mutes;
         self.local_mutes = old.local_mutes;
         self.local_soundboard_mutes = old.local_soundboard_mutes;
         self.disabled_videos = old.disabled_videos;
         self.sound_uses = old.sound_uses;
-        // (Keybinds aren't voice settings.)
+        // (Keybinds, chat previews and the hide-camera question aren't voice settings.)
+        self.message_previews_off = old.message_previews_off;
+        self.skip_hide_own_video_alert = old.skip_hide_own_video_alert;
         self.toggle_mute_key = old.toggle_mute_key;
         self.toggle_mute_mods = old.toggle_mute_mods;
         self.toggle_deafen_key = old.toggle_deafen_key;
@@ -446,6 +465,7 @@ impl VoicePrefs {
             listen_to_mic: self.listen_to_mic,
             input_sensitivity_db: self.input_sensitivity,
             automatic_sensitivity: self.auto_sensitivity(),
+            stream_attenuation: if self.stream_attenuation { self.stream_attenuation_strength.clamp(0.0, 100.0) / 100.0 } else { 0.0 },
         }
     }
 }
@@ -488,6 +508,9 @@ pub struct VoiceUi {
     pub menu: Option<crate::ui::voice_menu::VoiceMenu>,
     /// Frame the call view's control bar was last drawn (its menus close with it).
     pub menu_drawn: u64,
+    /// Discord's "Are you sure?" before hiding your own camera, while it's up:
+    /// whether its "Don't ask again" is ticked.
+    pub hide_own_video_alert: Option<bool>,
 }
 
 impl VoiceUi {
@@ -498,7 +521,7 @@ impl VoiceUi {
     /// Saved preferences, applied to the voice engine at once.
     pub fn load() -> Self {
         let prefs = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let ui = Self { prefs, devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0 };
+        let ui = Self { prefs, devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
         ui.apply();
         ui
     }
@@ -1739,12 +1762,16 @@ impl RustCord {
             self.toggle_soundboard(sb);
         }
         if share_clicked {
-            if live {
+            // Watching streams: Discord's menu with "Stop Watching — name" for each.
+            if self.offers_stop_watching() {
+                self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::ManageStreams, share);
+            } else if live {
                 self.stop_go_live();
             } else {
                 self.open_share_picker();
             }
         }
+        self.voice_menu_anchor(crate::ui::voice_menu::VoiceMenuKind::ManageStreams, share);
         if camera_clicked {
             self.toggle_camera();
         }
@@ -1906,13 +1933,21 @@ mod tests {
         let mut prefs = VoicePrefs { input_volume: 40.0, ..Default::default() };
         prefs.local_soundboard_mutes.insert(2);
         prefs.disabled_videos.insert(3);
+        prefs.stream_mutes.insert(4);
+        prefs.message_previews_off.insert(5);
+        prefs.stream_attenuation_strength = 80.0;
         let saved = serde_json::to_string(&prefs).unwrap();
         assert_eq!(serde_json::from_str::<VoicePrefs>(&saved).unwrap(), prefs);
-        // A file from before these choices existed still loads.
-        assert!(serde_json::from_str::<VoicePrefs>("{}").unwrap().disabled_videos.is_empty());
+        // A file from before these choices existed still loads, with Discord's defaults.
+        let old: VoicePrefs = serde_json::from_str("{}").unwrap();
+        assert!(old.disabled_videos.is_empty() && old.stream_mutes.is_empty() && old.message_previews_off.is_empty());
+        assert!(old.stream_attenuation && old.stream_attenuation_strength == 50.0);
+        assert!((old.audio().stream_attenuation - 0.5).abs() < 1e-6);
         prefs.reset();
         assert_eq!(prefs.input_volume, 100.0);
+        assert_eq!(prefs.stream_attenuation_strength, 50.0);
         assert!(prefs.local_soundboard_mutes.contains(&2) && prefs.disabled_videos.contains(&3));
+        assert!(prefs.stream_mutes.contains(&4) && prefs.message_previews_off.contains(&5));
     }
 
     #[test]
@@ -1970,7 +2005,7 @@ mod tests {
 
     #[test]
     fn the_default_device_row_names_the_device_like_discord() {
-        let mut ui = VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0 };
+        let mut ui = VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
         let word = system_default_name();
         assert_eq!(ui.device_subtitle(true), word);
         let mic = voice::AudioDevice { id: "mic".into(), name: "Микрофон (HK2)".into() };

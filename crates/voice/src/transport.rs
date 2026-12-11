@@ -1159,8 +1159,10 @@ pub(crate) async fn run(
                         mixer.clear();
                     }
                     let (frame, remote_audio) = mixer.pop_with_volumes(&control.user_volumes);
-                    // Watched Go Live audio joins the participants' voices.
-                    if let Some(frame) = streams.mix(frame, true, stalled) {
+                    // Watched Go Live audio joins the participants' voices, lower while
+                    // one of them is heard talking ("Stream Attenuation").
+                    let talking = mixer.heard_speaking(&control.user_volumes);
+                    if let Some(frame) = streams.mix(frame, true, stalled, talking) {
                         // A full playback queue drops this frame rather than stalling the clock.
                         let _ = playback.try_send(frame);
                     }
@@ -1170,7 +1172,7 @@ pub(crate) async fn run(
                     }
                 } else {
                     mixer.clear();
-                    streams.mix(None, false, false);
+                    streams.mix(None, false, false, false);
                 }
                 // Activity holds for 200 ms, so per-tick evaluation cannot flicker.
                 current_speakers.clear();

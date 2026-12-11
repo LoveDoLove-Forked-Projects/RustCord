@@ -3687,6 +3687,11 @@ impl RustCord {
         let body = if body.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { body };
         self.notified = Some((guild, channel));
         crate::tray::notify(&title, &body);
+        // Discord flashes the taskbar button along with the notification
+        // ("Enable Taskbar Flashing"); not while RustCord is the window in use.
+        if self.prefs.taskbar_flashing && !self.ctx.input(|i| i.focused) {
+            crate::tray::flash_taskbar(self.hwnd);
+        }
     }
 
     /// The taskbar button's badge, or the Dock icon's on macOS (Settings →

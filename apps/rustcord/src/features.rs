@@ -465,6 +465,10 @@ pub struct LocalPrefs {
     pub desktop_notifications: bool,
     /// The red badge on the taskbar button (mention count, or a dot for unreads).
     pub unread_badge: bool,
+    /// Windows: flash the taskbar button when a DM or mention notification
+    /// arrives while RustCord isn't the window in use (Discord's "Enable
+    /// Taskbar Flashing", on by default as there).
+    pub taskbar_flashing: bool,
     /// Sounds: a new DM or mention, one in the channel you're reading, an incoming call.
     pub sound_message: bool,
     pub sound_current_channel: bool,
@@ -634,6 +638,7 @@ impl Default for LocalPrefs {
             frame_checked: String::new(),
             desktop_notifications: true,
             unread_badge: true,
+            taskbar_flashing: true,
             sound_message: true,
             sound_current_channel: false,
             sound_ring: true,

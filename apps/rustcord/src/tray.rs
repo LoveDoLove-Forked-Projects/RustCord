@@ -31,7 +31,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -57,6 +57,8 @@ pub fn take_keyboard_focus(_: isize) {}
 pub fn set_window_icons(_: isize) {}
 #[cfg(not(windows))]
 pub fn notify(_: &str, _: &str) {}
+#[cfg(not(windows))]
+pub fn flash_taskbar(_: isize) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
 /// (Elsewhere the badge has nothing to lose it.)
@@ -572,6 +574,18 @@ mod win {
     /// Whether Explorer restarted since this was last asked.
     pub fn taskbar_restarted() -> bool {
         TASKBAR_RESTARTED.swap(false, Ordering::AcqRel)
+    }
+
+    /// Flash RustCord's taskbar button, as Discord's window does for a
+    /// notification (Chromium's `FlashFrame`): four flashes, then the button
+    /// stays highlighted until the window is brought up, when Windows clears it.
+    pub fn flash_taskbar(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: hwnd as HWND, dwFlags: FLASHW_TRAY, uCount: 4, dwTimeout: 0 };
+        // SAFETY: a filled-in FLASHWINFO naming RustCord's own window.
+        unsafe { FlashWindowEx(&info) };
     }
 
     /// Put the badge on RustCord's taskbar button (call from the UI thread).

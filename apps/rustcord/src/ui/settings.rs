@@ -1799,6 +1799,13 @@ impl RustCord {
                 crate::tray::notify("RustCord", crate::i18n::tr("Notifications are on."));
             }
         }
+        // (Discord's desktop app offers it on Windows only.)
+        if cfg!(windows) {
+            if let Some(v) = toggle_row(ui, t, "Enable Taskbar Flashing", "Flashes the app in your taskbar when you have new notifications.", self.prefs.taskbar_flashing) {
+                self.prefs.taskbar_flashing = v;
+                self.save_prefs();
+            }
+        }
         subheading(ui, t, "Notify me when...");
         if ready {
             self.discord_toggle(ui, t, "stream_notifications_enabled", "People I know start streaming in small servers", "", false, true);

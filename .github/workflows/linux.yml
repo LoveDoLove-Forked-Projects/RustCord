@@ -26,12 +26,16 @@ jobs:
           persist-credentials: false
 
       - name: Install the system libraries
+        # libunwind-dev is asked for by name: GStreamer's headers need it, and apt replaces
+        # the runner's preinstalled libunwind-14-dev only when it is requested directly.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake nasm clang libclang-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libasound2-dev libdbus-1-dev libxdo-dev
+            libasound2-dev libdbus-1-dev libxdo-dev \
+            libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libunwind-dev \
+            gstreamer1.0-plugins-base
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -43,6 +47,15 @@ jobs:
         env:
           RUSTCORD_REGISTRY_URL: ${{ secrets.RUSTCORD_REGISTRY_URL }}
         run: cargo build --locked --release -p rustcord
+
+      - name: Start-up libraries
+        # Go Live loads PulseAudio's client library only when a share's sound starts, so that
+        # RustCord starts without it: the binary must not ask for it at start-up.
+        run: |
+          if readelf -d target/release/rustcord | grep -i 'NEEDED.*libpulse'; then
+            echo "target/release/rustcord links libpulse; load it at run time instead" >&2
+            exit 1
+          fi
 
       - name: Package
         run: sh packaging/linux/package.sh

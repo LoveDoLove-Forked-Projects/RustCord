@@ -29,6 +29,9 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
 /// How many streams you can watch at once (each is its own video connection
 /// and decoder, so RustCord keeps it to a few).
 pub const MAX_WATCHING: usize = 4;
+/// The Go Live window lists windows (Applications) itself. On Linux the desktop's own picker
+/// chooses the window, so the window shows screens and that picker only.
+const LISTS_WINDOWS: bool = !cfg!(target_os = "linux");
 
 /// Stream generations (events of a stopped stream are ignored).
 fn next_gen() -> u64 {
@@ -149,6 +152,27 @@ pub struct GoLiveUi {
     /// Discord's grid view: no stage, every tile the same size, the streams
     /// you watch playing in theirs.
     pub stream_grid: bool,
+    /// Go Live waits for the desktop's own screen picker.
+    pub picking: Option<Picking>,
+}
+
+/// Go Live while the desktop's screen picker is open (Linux): Discord hears of the stream
+/// only once something is chosen, so cancelling the picker leaves nothing behind. Dropping
+/// this closes the picker.
+pub struct Picking {
+    channel: Id,
+    quality: voice::StreamQuality,
+    audio: bool,
+    /// Chosen for the stream that's running (it changes to the pick) rather than a new one.
+    live: bool,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<Option<voice::ScreenSource>, String>>,
+}
+
+impl Drop for Picking {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// What happened to one stream on the stage this frame.
@@ -224,12 +248,12 @@ impl RustCord {
 
     /// Your stream is up, so what it shows and its quality can be changed (one change at a time).
     pub fn can_change_stream(&self) -> bool {
-        self.go_live.as_ref().is_some_and(|g| g.connected && g.handle.is_some() && g.changing.is_none())
+        self.go_live.as_ref().is_some_and(|g| g.connected && g.handle.is_some() && g.changing.is_none()) && self.golive_ui.picking.is_none()
     }
 
-    /// The call you're in can be shared from (connected, not already live).
+    /// The call you're in can be shared from (connected, not already live or choosing).
     pub fn can_go_live(&self) -> bool {
-        self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none()
+        self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none() && self.golive_ui.picking.is_none()
     }
 
     fn premium_type(&self) -> u8 {
@@ -248,7 +272,7 @@ impl RustCord {
         if !self.can_go_live() && !self.can_change_stream() {
             return;
         }
-        let windows_tab = self.go_live.as_ref().is_none_or(|g| g.source.is_window);
+        let windows_tab = LISTS_WINDOWS && self.go_live.as_ref().is_none_or(|g| g.source.is_window);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         // Listing windows and grabbing a still of each takes a moment: off the UI thread.
@@ -289,8 +313,67 @@ impl RustCord {
         });
     }
 
+    /// Go Live with `source`, or switch the stream that's running to it. Where the desktop
+    /// picks the screen or window itself, its picker comes first, as in Discord: the stream
+    /// starts or changes once something is chosen.
+    fn share_source(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        let live = self.go_live.is_some();
+        let Some(channel) = self.voice.as_ref().filter(|v| v.connected).map(|v| v.channel) else {
+            self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
+            return;
+        };
+        if !source.needs_pick() {
+            self.share_picked(source, quality, audio, live);
+            return;
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ctx, stop) = (self.ctx.clone(), cancel.clone());
+        // The picker waits for you: off the UI thread.
+        let picker = std::thread::Builder::new().name("rustcord-share-pick".into()).spawn(move || {
+            let _ = tx.send(source.pick(stop));
+            ctx.request_repaint();
+        });
+        if picker.is_err() {
+            self.toast(crate::i18n::tr("Couldn't open your desktop's screen picker."), true);
+            return;
+        }
+        log::info!("go live: waiting for the desktop's picker");
+        self.golive_ui.picking = Some(Picking { channel, quality, audio, live, cancel, rx });
+    }
+
+    /// Start the stream (`live` false) or change the running one to a source that needs no
+    /// picker, or was picked already.
+    fn share_picked(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool, live: bool) {
+        if live {
+            self.change_go_live(source, quality, audio);
+        } else {
+            self.create_stream(source, quality, audio);
+        }
+    }
+
+    /// The desktop's picker answered: go live with what was chosen, or switch the stream to
+    /// it, if you're still in that call and the stream is as it was when the picker opened.
+    fn picked(&mut self) {
+        let Some(answer) = self.golive_ui.picking.as_ref().and_then(|p| match p.rx.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Ok(None)),
+        }) else {
+            return;
+        };
+        let Some(p) = self.golive_ui.picking.take() else { return };
+        match answer {
+            Ok(Some(source)) if self.voice.as_ref().is_some_and(|v| v.connected && v.channel == p.channel) && self.go_live.is_some() == p.live => {
+                self.share_picked(source, p.quality, p.audio, p.live);
+            }
+            Ok(_) => log::info!("go live: nothing was picked"),
+            Err(e) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]), true),
+        }
+    }
+
     /// Op 18: ask Discord for a stream in the call you're in.
-    fn start_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+    fn create_stream(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
         let Some(me) = self.store.me_id() else { return };
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
@@ -328,6 +411,10 @@ impl RustCord {
     }
 
     pub fn stop_go_live(&mut self) {
+        // A picker opened to change the stream has nothing left to change.
+        if self.golive_ui.picking.as_ref().is_some_and(|p| p.live) {
+            self.golive_ui.picking = None;
+        }
         let Some(g) = self.go_live.take() else { return };
         log::info!("go live: stopping {}", g.key);
         if let Some(h) = &g.handle {
@@ -436,6 +523,7 @@ impl RustCord {
         self.stop_go_live();
         self.stop_watching();
         self.share_picker = None;
+        self.golive_ui.picking = None;
     }
 
     // ---- gateway ------------------------------------------------------------------
@@ -625,6 +713,11 @@ impl RustCord {
 
     /// Setup timeouts and new video frames; cheap, every frame.
     pub fn streams_tick(&mut self) {
+        // The desktop's picker closes when you leave or change calls; else it may have answered.
+        if self.golive_ui.picking.as_ref().is_some_and(|p| self.voice.as_ref().is_none_or(|v| v.channel != p.channel)) {
+            self.golive_ui.picking = None;
+        }
+        self.picked();
         let now = Instant::now();
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
@@ -1144,34 +1237,46 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    // The tabs: Discord's pill bar across the top.
+                    // The tabs: Discord's pill bar across the top. Where the desktop picks the
+                    // window (Linux) there are no windows to list, so it says so instead.
                     let (header, _) = ui.allocate_exact_size(vec2(width, 70.0), Sense::hover());
                     let p = ui.painter().clone();
                     let bar = Rect::from_min_size(header.min + vec2(24.0, 16.0), vec2(width - 48.0, 38.0));
-                    p.rect_filled(bar, 12.0, t.bg_tertiary);
-                    let tab_width = (bar.width() - 12.0) / 2.0;
-                    for (i, (windows, label)) in [(true, "Applications"), (false, "Entire Screen")].into_iter().enumerate() {
-                        let r = Rect::from_min_size(bar.min + vec2(4.0 + i as f32 * (tab_width + 4.0), 4.0), vec2(tab_width, 30.0));
-                        let resp = ui.interact(r, egui::Id::new(("share_tab", windows)), Sense::click());
-                        let on = pk.windows_tab == windows;
-                        if on {
-                            p.rect_filled(r, 8.0, t.surface_high);
-                        } else if resp.hovered() {
-                            p.rect_filled(r, 8.0, overlay(0.12));
+                    if LISTS_WINDOWS {
+                        p.rect_filled(bar, 12.0, t.bg_tertiary);
+                        let tab_width = (bar.width() - 12.0) / 2.0;
+                        for (i, (windows, label)) in [(true, "Applications"), (false, "Entire Screen")].into_iter().enumerate() {
+                            let r = Rect::from_min_size(bar.min + vec2(4.0 + i as f32 * (tab_width + 4.0), 4.0), vec2(tab_width, 30.0));
+                            let resp = ui.interact(r, egui::Id::new(("share_tab", windows)), Sense::click());
+                            let on = pk.windows_tab == windows;
+                            if on {
+                                p.rect_filled(r, 8.0, t.surface_high);
+                            } else if resp.hovered() {
+                                p.rect_filled(r, 8.0, overlay(0.12));
+                            }
+                            let fg = if on { t.header_primary } else { t.interactive_normal };
+                            let g = p.layout_no_wrap(crate::i18n::tr(label).into(), medium(14.0), fg);
+                            let left = r.center().x - (24.0 + g.size().x) / 2.0;
+                            let glyph = Rect::from_center_size(pos2(left + 8.0, r.center().y), vec2(16.0, 16.0));
+                            if windows {
+                                paint_window_icon(&p, glyph, fg, if on { t.surface_high } else { t.bg_tertiary });
+                            } else {
+                                p.text(glyph.center(), Align2::CENTER_CENTER, SCREEN, icon_font(16.0), fg);
+                            }
+                            p.galley(pos2(left + 24.0, r.center().y - g.size().y / 2.0), g, fg);
+                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                pk.windows_tab = windows;
+                            }
                         }
-                        let fg = if on { t.header_primary } else { t.interactive_normal };
-                        let g = p.layout_no_wrap(crate::i18n::tr(label).into(), medium(14.0), fg);
-                        let left = r.center().x - (24.0 + g.size().x) / 2.0;
-                        let glyph = Rect::from_center_size(pos2(left + 8.0, r.center().y), vec2(16.0, 16.0));
-                        if windows {
-                            paint_window_icon(&p, glyph, fg, if on { t.surface_high } else { t.bg_tertiary });
-                        } else {
-                            p.text(glyph.center(), Align2::CENTER_CENTER, SCREEN, icon_font(16.0), fg);
-                        }
-                        p.galley(pos2(left + 24.0, r.center().y - g.size().y / 2.0), g, fg);
-                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            pk.windows_tab = windows;
-                        }
+                    } else {
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            crate::i18n::tr("Your desktop asks which screen or window to share.").into(),
+                            medium(14.0),
+                            t.text_muted,
+                        );
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(bar.width());
+                        let g = p.layout_job(job);
+                        p.galley(bar.center() - g.size() / 2.0, g, t.text_muted);
                     }
                     // The sources: two to a row, 16 apart and at most 447 wide
                     // (Discord's grid), 24 between rows.
@@ -1400,11 +1505,7 @@ impl RustCord {
         } else if let Some(source) = go {
             self.share_picker = None;
             let quality = preset_quality(preset, premium, tier, custom);
-            if self.go_live.is_some() {
-                self.change_go_live(source, quality, !mute);
-            } else {
-                self.start_go_live(source, quality, !mute);
-            }
+            self.share_source(source, quality, !mute);
         } else if close {
             self.share_picker = None;
         }
@@ -1450,15 +1551,28 @@ fn source_tile(ui: &mut Ui, t: &Theme, cell: Rect, thumb_height: f32, source: &v
         p.text(glyph.center(), Align2::CENTER_CENTER, SCREEN, icon_font(16.0), t.interactive_normal);
     }
     let room = cell.width() - 24.0;
-    let cut = p.layout_no_wrap(source.name.clone(), crate::style::medium(14.0), t.text_normal).size().x > room;
-    let mut job = egui::text::LayoutJob::simple_singleline(source.name.clone(), crate::style::medium(14.0), t.text_normal);
+    let name = source_name(source);
+    let cut = p.layout_no_wrap(name.to_owned(), crate::style::medium(14.0), t.text_normal).size().x > room;
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), crate::style::medium(14.0), t.text_normal);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let g = p.layout_job(job);
     p.galley(pos2(cell.left() + 24.0, y - g.size().y / 2.0), g, t.text_normal);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     // The whole name, when it didn't fit.
-    let resp = if cut { resp.on_hover_text(&source.name) } else { resp };
+    let resp = if cut { resp.on_hover_text(name) } else { resp };
     resp.clicked()
+}
+
+/// A source's name as shown. The desktop's picker (Linux) and a whole X11 desktop have
+/// names of RustCord's own, which are translated; screens and windows keep theirs.
+fn source_name(source: &voice::ScreenSource) -> &str {
+    if source.system_picker {
+        crate::i18n::tr("Screen or window")
+    } else if source.id == "x11-desktop" {
+        crate::i18n::tr("Entire Screen")
+    } else {
+        &source.name
+    }
 }
 
 /// Discord's BrowserIcon, its sign for an application: a window with three

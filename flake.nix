@@ -20,6 +20,8 @@
             xorg.libXrandr
             alsa-lib
             openssl
+            # Go Live's sound: loaded when a share starts, not linked.
+            libpulseaudio
           ];
         in {
           default = pkgs.rustPlatform.buildRustPackage {
@@ -45,6 +47,8 @@
               gst_all_1.gst-plugins-base
               gst_all_1.gst-plugins-good
               gst_all_1.gst-plugins-bad
+              # GStreamer's PipeWire source, for Go Live's screen capture.
+              pipewire
             ]);
 
             preFixup = ''

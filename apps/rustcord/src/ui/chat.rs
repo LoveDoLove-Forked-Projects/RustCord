@@ -88,6 +88,8 @@ pub enum UiAction {
     HideNewBar(Id),
     /// Open a thread (fetched first if RustCord doesn't know it yet).
     OpenThread(Id),
+    /// Alt + click on a message: unread from it ("Mark Unread").
+    MarkUnreadFrom { channel: Id, msg: Id },
     /// Rencord's MessageSelect: check a message off (or un-check it).
     PickMessage { channel: Id, msg: Id },
 }
@@ -95,6 +97,21 @@ pub enum UiAction {
 /// The message the chat should scroll to next frame (egui temp data per channel).
 fn jump_id(ch: Id) -> egui::Id {
     egui::Id::new(("jump_to", ch.0))
+}
+
+/// Pages the chat still has to move (up positive), and the pass they were asked in.
+fn pages_id(ch: Id) -> egui::Id {
+    egui::Id::new(("chat_pages", ch.0))
+}
+
+/// Page Up / Page Down (Discord's SCROLL_UP / SCROLL_DOWN): the chat moves
+/// `pages` pages (up positive) of 90% of its height when it's next laid out.
+pub(super) fn page_chat(ctx: &egui::Context, ch: Id, pages: f32) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let (had, at) = d.get_temp::<(f32, u64)>(pages_id(ch)).unwrap_or_default();
+        d.insert_temp(pages_id(ch), (if at == pass { had } else { 0.0 } + pages, pass));
+    });
 }
 
 fn message_scroll_area(ch: Id, follow_bottom: bool) -> ScrollArea {
@@ -1383,6 +1400,7 @@ impl RustCord {
                 self.jump_to_message(ch, first.unwrap_or(n.last_read), 0);
             }
             UiAction::MarkRead(ch) => self.mark_channel_read(ch),
+            UiAction::MarkUnreadFrom { channel, msg } => self.mark_unread(channel, msg),
             UiAction::HideNewBar(ch) => {
                 if let Some(n) = self.new_since.as_mut().filter(|n| n.channel == ch) {
                     n.bar = false;
@@ -2110,6 +2128,19 @@ impl RustCord {
                 let at_bottom = viewport.bottom() >= ui.cursor().top() - origin - 2.0;
                 // For auto_ack: scrolled up, the channel isn't read yet (as in Discord).
                 ui.data_mut(|d| d.insert_temp(egui::Id::new(("chat_at_bottom", ch.0)), at_bottom));
+                // Page Up / Page Down (asked this pass or the last), animated
+                // as Discord's are unless motion is reduced.
+                if let Some((pages, at)) = ui.data(|d| d.get_temp::<(f32, u64)>(pages_id(ch))) {
+                    ui.data_mut(|d| d.remove::<(f32, u64)>(pages_id(ch)));
+                    if at + 1 >= ui.ctx().cumulative_pass_nr() {
+                        let delta = vec2(0.0, pages * viewport.height() * 0.9);
+                        if super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+                            ui.scroll_with_delta_animation(delta, egui::style::ScrollAnimation::none());
+                        } else {
+                            ui.scroll_with_delta(delta);
+                        }
+                    }
+                }
                 // A message you just sent (or Jump To Present): down to it, wherever
                 // you'd scrolled (Discord does). For a second, since rows that were far
                 // out of view grow to their real height once they're laid out, after
@@ -3354,6 +3385,22 @@ impl RustCord {
             if ui.input(|i| i.pointer.secondary_clicked()) && !actions.iter().any(|a| matches!(a, UiAction::MemberMenu { .. })) {
                 let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
                 actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
+            }
+            // Discord's Alt + click: unread from this message. Not on what takes
+            // clicks itself (links, buttons, names, pictures: the pointing hand),
+            // nor with Ctrl (AltGr) or Shift held.
+            let alt_click = ui.input(|i| {
+                let k = i.modifiers;
+                i.pointer.primary_clicked() && k.alt && !k.ctrl && !k.shift && !k.command
+            });
+            if alt_click
+                && !on_toolbar
+                && !m.meta.deleted
+                && !m.meta.pending
+                && !m.meta.failed
+                && ui.ctx().output(|o| o.cursor_icon) != CursorIcon::PointingHand
+            {
+                actions.push(UiAction::MarkUnreadFrom { channel: m.channel_id, msg: m.id });
             }
         }
     }

@@ -67,6 +67,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             all("Save an edit", &[&[K::Enter]]),
             all("Cancel an edit", &[&[K::Esc]]),
             all("Select messages (MessageSelect plugin)", &[&[K::Mod, K::Shift, K::Text("CLICK")]]),
+            all("Mark Unread", &[&[K::Alt, K::Text("CLICK")]]),
             all("Copy the selected messages", &[&[K::Mod, K::Text("C")]]),
         ],
     ),
@@ -95,6 +96,8 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             all("Send message", &[&[K::Enter]]),
             all("New line", &[&[K::Shift, K::Enter]]),
             all("Mark channel as read or cancel a reply", &[&[K::Esc]]),
+            all("Mark server read", &[&[K::Shift, K::Esc]]),
+            all("Scroll chat up or down", &[&[K::Text("PAGE UP")], &[K::Text("PAGE DOWN")]]),
             all("Pick from a mention, emoji or command list", &[&[K::Tab]]),
             all("Move in a mention, emoji or command list", &[&[K::Up], &[K::Down]]),
         ],
@@ -194,6 +197,10 @@ pub(crate) enum Action {
     Unread(bool),
     /// Ctrl + Shift + Alt + ↑ / ↓: the next channel that mentions you.
     Mention(bool),
+    /// Page Up / Page Down: the chat a page up / down (`true`: down).
+    Page(bool),
+    /// Shift + Esc: the open server read.
+    MarkServerRead,
 }
 
 impl Action {
@@ -204,7 +211,13 @@ impl Action {
 
     /// Holding the keys repeats it.
     const fn repeats(self) -> bool {
-        matches!(self, Self::ZoomIn | Self::ZoomOut)
+        matches!(self, Self::ZoomIn | Self::ZoomOut | Self::Page(_))
+    }
+
+    /// Only for the chat on screen: with a dialog, menu or list up, the key
+    /// is left to it.
+    const fn chat_only(self) -> bool {
+        matches!(self, Self::Page(_) | Self::MarkServerRead)
     }
 }
 
@@ -230,6 +243,12 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
             Key::ArrowRight => Some(Action::Forward),
             _ => None,
         };
+    }
+    // Discord's chat keys: Page Up / Page Down, and Shift + Esc.
+    match key {
+        Key::PageUp | Key::PageDown if m.is_none() => return Some(Action::Page(key == Key::PageDown)),
+        Key::Escape if m.shift && !m.alt && !m.command && !m.ctrl => return Some(Action::MarkServerRead),
+        _ => {}
     }
     if !m.command || m.alt {
         return None;
@@ -442,6 +461,45 @@ impl RustCord {
         }
     }
 
+    /// Discord's Shift + Esc (web module 795737): the open server read when
+    /// it has unread channels (the Favourites server: its unread channels,
+    /// forums and joined threads), and its chat down to the newest message.
+    /// Nothing in DMs.
+    fn mark_server_read(&mut self) {
+        let Some(g) = self.current_guild else { return };
+        if g == FAVORITES {
+            let store = &self.store;
+            let unread = |c: Id| store.is_unread(c) || store.mentions(c) > 0;
+            let mut ids = Vec::new();
+            for f in store.favorite_channels().into_iter().filter(|f| !f.category) {
+                let Some(c) = store.channels.get(&f.id) else { continue };
+                if matches!(c.kind, channel_kind::GUILD_FORUM | channel_kind::GUILD_MEDIA) || unread(c.id) {
+                    ids.push(c.id);
+                }
+                if !channel_kind::is_thread(c.kind) {
+                    ids.extend(
+                        store
+                            .channels
+                            .values()
+                            .filter(|t| t.parent_id == Some(c.id) && channel_kind::is_thread(t.kind) && !t.archived() && store.joined_threads.contains(&t.id) && unread(t.id))
+                            .map(|t| t.id),
+                    );
+                }
+            }
+            if ids.is_empty() {
+                return;
+            }
+            self.mark_channels_read(ids);
+        } else if self.store.guild_has_unread(g) {
+            self.mark_guild_read(g);
+        } else {
+            return;
+        }
+        if let Some(ch) = self.current_channel {
+            self.scroll_to_present(ch);
+        }
+    }
+
     fn focus_search(&self, ctx: &egui::Context) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
@@ -495,6 +553,20 @@ impl RustCord {
         }
         let signed_in = self.screen == Screen::Main && self.captcha.is_none();
         let combos = self.shortcuts_open;
+        // The chat keys count only while the chat is what's in front (looked
+        // into only when one of their keys went down).
+        let chat_key = ctx.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::PageUp | Key::PageDown | Key::Escape, pressed: true, .. }))
+        });
+        let chat_free = chat_key
+            && signed_in
+            && !combos
+            && self.current_channel.is_some()
+            && self.switcher.is_none()
+            && !self.settings_open
+            && self.context_menu.is_none()
+            && !ctx.memory(|m| m.any_popup_open())
+            && !other_dialog_up(ctx);
         let mut close_combos = false;
         let mut actions = Vec::new();
         ctx.input_mut(|i| {
@@ -506,7 +578,7 @@ impl RustCord {
                     close_combos |= *pressed && *key == Key::Escape;
                     return false;
                 }
-                let Some(act) = action(*key, *modifiers, MAC).filter(|a| signed_in || !a.signed_in_only()) else {
+                let Some(act) = action(*key, *modifiers, MAC).filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only())) else {
                     return true;
                 };
                 if *pressed && (!*repeat || act.repeats()) {
@@ -566,6 +638,12 @@ impl RustCord {
                 Action::Mute => self.toggle_self_mute(),
                 Action::Deafen => self.toggle_self_deaf(),
                 Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Action::Page(down) => {
+                    if let Some(ch) = self.current_channel {
+                        super::chat::page_chat(ctx, ch, if down { -1.0 } else { 1.0 });
+                    }
+                }
+                Action::MarkServerRead => self.mark_server_read(),
             }
         }
         if self.zoom_unsaved.is_some() {
@@ -959,6 +1037,20 @@ mod tests {
         assert_eq!(action(Key::ArrowUp, altgr, false), Some(Action::Server(false)));
         assert_eq!(action(Key::ArrowDown, Modifiers { shift: true, ..altgr }, false), Some(Action::Mention(true)));
         assert_eq!(action(Key::ArrowDown, alt, true), None);
+    }
+
+    #[test]
+    fn chat_keys_like_discord() {
+        for mac in [false, true] {
+            assert_eq!(action(Key::PageUp, Modifiers::NONE, mac), Some(Action::Page(false)));
+            assert_eq!(action(Key::PageDown, Modifiers::NONE, mac), Some(Action::Page(true)));
+            assert_eq!(action(Key::Escape, Modifiers::SHIFT, mac), Some(Action::MarkServerRead));
+            // Plain Esc stays the chat box's and the menus'; Shift + Page Up is another key.
+            assert_eq!(action(Key::Escape, Modifiers::NONE, mac), None);
+            assert_eq!(action(Key::PageUp, Modifiers::SHIFT, mac), None);
+            assert_eq!(action(Key::Escape, Modifiers { shift: true, command: true, ctrl: !mac, mac_cmd: mac, ..Default::default() }, mac), None);
+        }
+        assert!(Action::Page(true).chat_only() && Action::MarkServerRead.chat_only() && !Action::Search.chat_only());
     }
 
     #[test]

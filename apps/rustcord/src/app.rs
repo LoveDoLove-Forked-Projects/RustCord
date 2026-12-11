@@ -1852,6 +1852,7 @@ impl RustCord {
                 self.api_pending.remove(&tag);
                 self.older_threads_loaded(&tag, result);
             }
+            Event::Api { tag, result } if tag.starts_with(crate::ui::guild_pages::EVENT_COUNT_TAG) => self.event_count_loaded(&tag, result),
             Event::Api { tag, result } => {
                 self.api_pending.remove(&tag);
                 let settings = tag == "us:settings";
@@ -1970,6 +1971,8 @@ impl RustCord {
                 self.calls.clear();
                 // Nor do the archived threads loaded (as in Discord web).
                 self.older_threads.clear();
+                // Discord web asks for events' interested counts afresh in a new session.
+                self.guild_pages.event_counts_at.clear();
                 log::info!("gateway: READY received ({} ms after start), loading account data", crate::diagnostics::ms_since_start());
                 self.store.load_ready(&d);
                 self.take_account_folds(&crate::store::entries(&d["user_guild_settings"]), true);
@@ -2052,6 +2055,11 @@ impl RustCord {
             "VOICE_CHANNEL_START_TIME_UPDATE" => self.store.voice_start_time_update(&d),
             // (Discord asks again after a resume.)
             "RESUMED" => self.store.channel_info_asked.clear(),
+            // Scheduled events, kept up to date from the gateway as in Discord web.
+            "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_UPDATE" => self.store.scheduled_event_upsert(&d),
+            "GUILD_SCHEDULED_EVENT_DELETE" => self.store.scheduled_event_delete(&d),
+            "GUILD_SCHEDULED_EVENT_USER_ADD" => self.store.scheduled_event_user(&d, true),
+            "GUILD_SCHEDULED_EVENT_USER_REMOVE" => self.store.scheduled_event_user(&d, false),
             "GUILD_CREATE" => {
                 if let Some(g) = Id::from_value(&d["id"]) {
                     self.store.channel_info_asked.remove(&g);
@@ -2392,6 +2400,11 @@ impl RustCord {
             // Leaving a channel clears its "Mark Unread" line.
             if let Some(old) = self.current_channel {
                 self.unread_marker.remove(&old);
+            }
+            // Discord web asks how many are interested in a server's events
+            // on opening one of its channels (each at most every half hour).
+            if let Some(guild) = channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id) {
+                self.fetch_event_counts(guild, None);
             }
         }
         self.current_channel = channel;

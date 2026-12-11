@@ -48,6 +48,52 @@ pub struct GuildState {
     pub channels: Vec<Id>,
 }
 
+/// A server's scheduled event, kept up to date from the gateway the way
+/// Discord web keeps it (READY / GUILD_CREATE, then GUILD_SCHEDULED_EVENT_*).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScheduledEvent {
+    pub id: Id,
+    pub channel_id: Option<Id>,
+    pub creator_id: Option<Id>,
+    pub name: String,
+    pub description: String,
+    pub start: Option<chrono::DateTime<chrono::Utc>>,
+    pub end: Option<chrono::DateTime<chrono::Utc>>,
+    /// 1 scheduled, 2 happening now (ended and canceled ones aren't kept).
+    pub status: u8,
+    /// 1 stage, 2 voice, 3 somewhere else.
+    pub entity_type: u8,
+    /// Where an event somewhere else is.
+    pub location: String,
+    /// The cover's hash.
+    pub image: Option<String>,
+}
+
+impl ScheduledEvent {
+    /// The event and its server, from Discord's object.
+    fn parse(v: &Value) -> Option<(Id, ScheduledEvent)> {
+        let time = |k: &str| v[k].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.to_utc());
+        let event = ScheduledEvent {
+            id: Id::from_value(&v["id"])?,
+            channel_id: Id::from_value(&v["channel_id"]),
+            creator_id: Id::from_value(&v["creator_id"]),
+            name: v["name"].as_str().unwrap_or_default().to_string(),
+            description: v["description"].as_str().unwrap_or_default().to_string(),
+            start: time("scheduled_start_time"),
+            end: time("scheduled_end_time"),
+            status: v["status"].as_u64().unwrap_or(1) as u8,
+            entity_type: v["entity_type"].as_u64().unwrap_or(0) as u8,
+            location: v["entity_metadata"]["location"].as_str().unwrap_or_default().to_string(),
+            image: v["image"].as_str().map(String::from),
+        };
+        Some((Id::from_value(&v["guild_id"])?, event))
+    }
+
+    pub fn live(&self) -> bool {
+        self.status == 2
+    }
+}
+
 pub enum ChannelRow {
     Category { id: Id, name: String },
     Channel { id: Id, name: String, kind: u8, parent: Option<Id> },
@@ -303,6 +349,13 @@ pub struct Store {
     /// Mute / deafen / stream flags of everyone in voice, by (channel, user):
     /// see [`Self::voice_flags_in`].
     pub voice_flags: HashMap<(Id, Id), VoiceFlags>,
+    /// Each server's scheduled events that haven't ended: live ones first,
+    /// then by start (Discord web's order).
+    pub events: HashMap<Id, Vec<ScheduledEvent>>,
+    /// How many are interested in an event, once Discord has said.
+    pub event_counts: HashMap<Id, u64>,
+    /// Bumped on every change to `events` or `event_counts`.
+    pub events_version: u64,
 }
 
 /// See [`Store::guild_voice_users`].
@@ -400,6 +453,11 @@ fn ids(v: &Value) -> Vec<Id> {
         .unwrap_or_default()
 }
 
+/// Discord web's order of a server's events: live ones first, then by start.
+fn sort_events(list: &mut [ScheduledEvent]) {
+    list.sort_by_key(|e| (!e.live(), e.start, e.id));
+}
+
 /// Discord's channel-override flag FAVORITED: on a DM, "pinned".
 pub const DM_PINNED: u64 = 2048;
 
@@ -468,6 +526,9 @@ impl Store {
         self.guilds.clear();
         self.channels.clear();
         self.my_roles.clear();
+        self.events.clear();
+        self.event_counts.clear();
+        self.events_version += 1;
         self.view_as = None;
         // Before the servers: their threads carry your membership (`member`).
         self.joined_threads.clear();
@@ -731,6 +792,7 @@ impl Store {
             }
         }
         self.guilds.insert(id, GuildState { guild, channels: channel_ids });
+        self.set_guild_events(id, &g["guild_scheduled_events"]);
         // A server not seen before goes in front of the others, as in
         // Discord's client (so of those in no folder, the last listed is first).
         if !self.guild_order.contains(&id) {
@@ -749,6 +811,101 @@ impl Store {
         self.my_roles.remove(&id);
         self.voice_status.remove(&id);
         self.voice_live.remove(&id);
+        if self.events.remove(&id).is_some() {
+            self.events_version += 1;
+        }
+    }
+
+    // ---- Scheduled events ----------------------------------------------
+
+    /// A server's events as READY / GUILD_CREATE list them, in place of
+    /// those known.
+    fn set_guild_events(&mut self, guild: Id, list: &Value) {
+        let mut events: Vec<ScheduledEvent> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                self.event_creator(v);
+                ScheduledEvent::parse(v).map(|(_, e)| e)
+            })
+            .filter(|e| matches!(e.status, 1 | 2))
+            .collect();
+        let had = self.events.contains_key(&guild);
+        if events.is_empty() {
+            self.events.remove(&guild);
+        } else {
+            sort_events(&mut events);
+            self.events.insert(guild, events);
+        }
+        if had || self.events.contains_key(&guild) {
+            self.events_version += 1;
+        }
+    }
+
+    /// The event's creator, when the event comes with them.
+    fn event_creator(&mut self, v: &Value) {
+        if v["creator"].is_object() {
+            if let Ok(u) = User::deserialize(&v["creator"]) {
+                self.users.entry(u.id).or_insert(u);
+            }
+        }
+    }
+
+    /// GUILD_SCHEDULED_EVENT_CREATE / _UPDATE (and Create Event's answer):
+    /// the event as it is now. One that ended or was canceled goes.
+    pub fn scheduled_event_upsert(&mut self, v: &Value) {
+        let Some((guild, event)) = ScheduledEvent::parse(v) else { return };
+        self.event_creator(v);
+        let list = self.events.entry(guild).or_default();
+        list.retain(|e| e.id != event.id);
+        if matches!(event.status, 1 | 2) {
+            list.push(event);
+            sort_events(list);
+        } else if list.is_empty() {
+            self.events.remove(&guild);
+        }
+        self.events_version += 1;
+    }
+
+    /// GUILD_SCHEDULED_EVENT_DELETE.
+    pub fn scheduled_event_delete(&mut self, v: &Value) {
+        let (Some(guild), Some(id)) = (Id::from_value(&v["guild_id"]), Id::from_value(&v["id"])) else { return };
+        if let Some(list) = self.events.get_mut(&guild) {
+            list.retain(|e| e.id != id);
+            if list.is_empty() {
+                self.events.remove(&guild);
+            }
+        }
+        self.event_counts.remove(&id);
+        self.events_version += 1;
+    }
+
+    /// GUILD_SCHEDULED_EVENT_USER_ADD / _REMOVE: someone said they're
+    /// interested, or took it back. As in Discord web, the count moves by one
+    /// (from 0 if not known yet); a recurrence's own answers leave it be.
+    pub fn scheduled_event_user(&mut self, v: &Value, add: bool) {
+        let Some(event) = Id::from_value(&v["guild_scheduled_event_id"]) else { return };
+        if !v["guild_scheduled_event_exception_id"].is_null() {
+            return;
+        }
+        let interested = v["response"].as_u64() == Some(1);
+        let n = self.event_counts.get(&event).copied().unwrap_or(0);
+        let n = if add == interested { n + 1 } else { n.saturating_sub(1) };
+        self.event_counts.insert(event, n);
+        self.events_version += 1;
+    }
+
+    /// How many are interested, from GET …/users/counts.
+    pub fn set_event_count(&mut self, event: Id, n: u64) {
+        if self.event_counts.insert(event, n) != Some(n) {
+            self.events_version += 1;
+        }
+    }
+
+    /// A server's events that haven't ended (live first, then soonest).
+    pub fn guild_events(&self, guild: Id) -> &[ScheduledEvent] {
+        self.events.get(&guild).map_or(&[], Vec::as_slice)
     }
 
     pub fn upsert_channel(&mut self, v: &Value) {
@@ -2948,5 +3105,41 @@ mod tests {
         assert_eq!(store.notify_level.get(&Id(500)), Some(&1));
         assert!(!store.muted_channels.contains(&Id(10)));
         assert_eq!(store.channel_notify.get(&Id(10)), Some(&2));
+    }
+
+    #[test]
+    fn scheduled_events_follow_the_gateway() {
+        let mut store = Store::default();
+        let event = |id: &str, status: u8, start: &str| {
+            json!({ "id": id, "guild_id": "500", "name": format!("Event {id}"), "status": status, "entity_type": 3,
+                    "entity_metadata": { "location": "Park" }, "scheduled_start_time": start, "creator": { "id": "7", "username": "host" } })
+        };
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "guild_scheduled_events": [
+            event("1", 1, "2030-01-02T10:00:00+00:00"), event("2", 2, "2030-01-03T10:00:00+00:00"), event("3", 3, "2030-01-01T10:00:00+00:00"),
+        ] }));
+        // Live first, then by start; ended ones aren't kept.
+        let ids: Vec<u64> = store.guild_events(Id(500)).iter().map(|e| e.id.0).collect();
+        assert_eq!(ids, [2, 1]);
+        assert_eq!(store.guild_events(Id(500))[1].location, "Park");
+        assert!(store.users.contains_key(&Id(7)));
+
+        // Interested: +1 from nothing known, then back; a recurrence's answer leaves it.
+        let user = |response: u8| json!({ "guild_id": "500", "guild_scheduled_event_id": "1", "user_id": "8", "response": response });
+        store.scheduled_event_user(&user(1), true);
+        assert_eq!(store.event_counts.get(&Id(1)), Some(&1));
+        let mut exception = user(1);
+        exception["guild_scheduled_event_exception_id"] = json!("99");
+        store.scheduled_event_user(&exception, true);
+        assert_eq!(store.event_counts.get(&Id(1)), Some(&1));
+        store.scheduled_event_user(&user(1), false);
+        assert_eq!(store.event_counts.get(&Id(1)), Some(&0));
+
+        // Started, then ended: it moves to the front, then goes.
+        store.scheduled_event_upsert(&event("1", 2, "2030-01-02T10:00:00+00:00"));
+        assert_eq!(store.guild_events(Id(500))[0].id, Id(1));
+        store.scheduled_event_upsert(&event("1", 3, "2030-01-02T10:00:00+00:00"));
+        store.scheduled_event_delete(&json!({ "id": "2", "guild_id": "500" }));
+        assert!(store.guild_events(Id(500)).is_empty());
+        assert!(!store.events.contains_key(&Id(500)));
     }
 }

@@ -1196,6 +1196,11 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::Api { tag, path, .. } if path.starts_with("/stickers/") || path == "/sticker-packs" => {
                 em.emit(Event::Api { tag, result: sticker_api(&path) });
             }
+            Command::ApiGetsPaced(gets) => {
+                for (tag, _) in gets {
+                    em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) });
+                }
+            }
             Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiSolved { tag, .. } | Command::ApiUpload { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
             Command::SpotifyPlaylists => em.emit(Event::Api {
                 tag: "spotify:playlists".into(),

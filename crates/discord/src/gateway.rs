@@ -460,11 +460,22 @@ mod ready_lite {
             // How many people are in it (Rencord's MemberCount).
             "member_count",
         ],
-        nested: &[],
+        nested: &[("guild_scheduled_events", &EVENT)],
         // Nine tenths of READY: thousands of small objects, each a map of
         // keys as a `Value` (~4 KB a channel), only ever read into
         // `model::Guild`, which takes the text as it is (`list_or_text`).
         as_text: &["channels", "roles", "emojis", "stickers"],
+    };
+
+    /// A server's scheduled events (the Events row, Happening Now, the Events
+    /// popup), kept as Discord web keeps them from READY.
+    static EVENT: Keep = Keep {
+        keys: &[
+            "id", "guild_id", "channel_id", "creator_id", "creator", "name", "description", "scheduled_start_time",
+            "scheduled_end_time", "status", "entity_type", "entity_metadata", "image",
+        ],
+        nested: &[],
+        as_text: &[],
     };
 
     pub static READY: Keep = Keep {
@@ -985,7 +996,7 @@ mod tests {
         let text = r#"{"t":"READY","s":1,"op":0,"d":{
             "user":{"id":"1","username":"me"},
             "experiments":[[1,2,3],[4,5,6]],
-            "guilds":[{"id":"10","name":"g","data_mode":"full","roles":[{"id":"10"}],"joined_at":"x","presences":[],"guild_scheduled_events":[{"id":"9"}]}],
+            "guilds":[{"id":"10","name":"g","data_mode":"full","roles":[{"id":"10"}],"joined_at":"x","presences":[],"guild_scheduled_events":[{"id":"9","name":"Movie night","privacy_level":2}]}],
             "read_state":{"entries":[{"id":"5","mention_count":2}]},
             "notification_settings":{"flags":0},
             "session_id":"abc"
@@ -1007,7 +1018,9 @@ mod tests {
         assert_eq!(guild.roles.len(), 1);
         assert_eq!(guild.roles[0].id.0, 10);
         assert!(g.get("data_mode").is_none());
-        assert!(g.get("guild_scheduled_events").is_none());
+        // Scheduled events stay, with only what is read of them.
+        assert_eq!(g["guild_scheduled_events"][0]["name"], "Movie night");
+        assert!(g["guild_scheduled_events"][0].get("privacy_level").is_none());
     }
 
     #[test]

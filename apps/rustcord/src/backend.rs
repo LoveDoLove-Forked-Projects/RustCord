@@ -156,6 +156,9 @@ pub enum Command {
     /// Any REST call (settings screens use this): the answer comes back as
     /// `Event::Api` with the same `tag`.
     Api { tag: String, method: reqwest::Method, path: String, body: Option<serde_json::Value> },
+    /// GETs of (tag, path) one after another, 50–250 ms apart, as Discord web
+    /// asks for a server's event counts; each answer comes back as `Event::Api`.
+    ApiGetsPaced(Vec<(String, String)>),
     /// A REST call answered whatever its status, as `Ok({"status", "body"})`
     /// (pages that read fields of an error, like the domain proof).
     ApiRaw { tag: String, method: reqwest::Method, path: String, body: Option<serde_json::Value> },
@@ -1493,6 +1496,16 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     let result = http.request(method, &path, body).await.map_err(|e| format!("{e:#}"));
                     em.emit(Event::Api { tag, result });
+                });
+            }
+            Command::ApiGetsPaced(gets) => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    for (tag, path) in gets {
+                        let result = http.request(reqwest::Method::GET, &path, None).await.map_err(|e| format!("{e:#}"));
+                        em.emit(Event::Api { tag, result });
+                        tokio::time::sleep(std::time::Duration::from_millis(50 + rand::random::<u64>() % 200)).await;
+                    }
                 });
             }
             Command::ApiSolved { tag, method, path, body, captcha } => {

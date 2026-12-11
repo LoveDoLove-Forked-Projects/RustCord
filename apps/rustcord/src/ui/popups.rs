@@ -14,11 +14,9 @@ fn popup_shadow() -> Shadow {
     Shadow { offset: vec2(0.0, 4.0), blur: 16.0, spread: 0.0, color: Color32::from_black_alpha(110) }
 }
 
-/// Date like "5 November 2026".
+/// A date like "Nov 5, 2026" (in RustCord's language).
 pub fn long_date(ms: u64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms as i64)
-        .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string())
-        .unwrap_or_default()
+    crate::dates::local((ms / 1000) as i64).map(|d| crate::dates::format(&d, crate::dates::Format::ShortMonthDate)).unwrap_or_default()
 }
 
 impl RustCord {
@@ -466,7 +464,7 @@ impl RustCord {
                                 ui.label(RichText::new(crate::i18n::trf("{n} Members", &[("n", &group_digits(p.member_count))])).size(13.0).color(t.text_muted));
                             });
                             let est = chrono::DateTime::from_timestamp_millis(p.id.timestamp_ms() as i64)
-                                .map(|d| crate::i18n::trf("Est. {date}", &[("date", &d.format("%b %Y"))]))
+                                .map(|d| crate::i18n::trf("Est. {date}", &[("date", &crate::dates::format(&d.with_timezone(&chrono::Local), crate::dates::Format::ShortMonthYear))]))
                                 .unwrap_or_default();
                             ui.label(RichText::new(est).size(13.0).color(t.text_muted));
                             if !p.description.is_empty() {

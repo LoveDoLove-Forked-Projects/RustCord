@@ -16,6 +16,7 @@ mod audio;
 mod backdrop;
 mod backend;
 mod browser_locale;
+mod dates;
 mod demo;
 mod diagnostics;
 mod emoji;

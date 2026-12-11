@@ -3,6 +3,7 @@
 use super::{format_timestamp, format_unix, human_size, paint_avatar, short_time};
 use super::chat_placeholder::Placeholder;
 use crate::app::{ContextMenu, EditState, RustCord};
+use crate::dates::{Format, Relative, Shown};
 use crate::emoji::twemoji_url;
 use crate::features::PickerTarget;
 use crate::markdown::{self, Block, Inline, LineKind};
@@ -2040,7 +2041,8 @@ impl RustCord {
                     };
                     let start = ui.cursor().top();
                     let dated = new_day && day.is_some();
-                    let date = || day.map(|d| d.format("%-d %B %Y").to_string()).unwrap_or_default();
+                    // Discord's "LL": "December 5, 2026".
+                    let date = || crate::dates::cached_iso(&m.timestamp, Shown::Format(Format::LongDate));
                     if let Some((look, full)) = look {
                         // Laid out whole, in a child cut to the share of its
                         // height it has room for, and only that room taken.
@@ -2237,15 +2239,25 @@ impl RustCord {
         let Some(since) = chrono::DateTime::from_timestamp_millis(since_ms as i64).map(|d| d.with_timezone(&chrono::Local)) else {
             return;
         };
-        let time = since.format(super::time_fmt()).to_string();
-        let mut text = match (more, count) {
-            (true, _) => crate::i18n::trf("{count}+ new messages since {time}", &[("count", &count), ("time", &time)]),
-            (false, 1) => crate::i18n::trf("1 new message since {time}", &[("time", &time)]),
-            _ => crate::i18n::trf("{count} new messages since {time}", &[("count", &count), ("time", &time)]),
+        // Discord's sentences: "since 5:51 PM", and "on December 5, 2026"
+        // when that isn't today.
+        let unix = since.timestamp();
+        let time = crate::dates::cached(unix, Shown::Format(Format::ClockTime));
+        let text = if since.date_naive() == chrono::Local::now().date_naive() {
+            match (more, count) {
+                (true, _) => crate::i18n::trf("{count}+ new messages since {time}", &[("count", &count), ("time", &time)]),
+                (false, 1) => crate::i18n::trf("1 new message since {time}", &[("time", &time)]),
+                _ => crate::i18n::trf("{count} new messages since {time}", &[("count", &count), ("time", &time)]),
+            }
+        } else {
+            let date = crate::dates::cached(unix, Shown::Format(Format::LongDate));
+            let values: [(&str, &dyn std::fmt::Display); 3] = [("count", &count), ("time", &time), ("date", &date)];
+            match (more, count) {
+                (true, _) => crate::i18n::trf("{count}+ new messages since {time} on {date}", &values),
+                (false, 1) => crate::i18n::trf("1 new message since {time} on {date}", &values[1..]),
+                _ => crate::i18n::trf("{count} new messages since {time} on {date}", &values),
+            }
         };
-        if since.date_naive() != chrono::Local::now().date_naive() {
-            text += &format!(" on {}", since.format("%-d %B %Y"));
-        }
         // 8 px in from the left, 16 from the right (the scrollbar), 32 tall
         // plus a 1 px border, flush with the top.
         let rect = Rect::from_min_max(pos2(area.left() + 8.0, area.top()), pos2(area.right() - 16.0, area.top() + 34.0));
@@ -3174,7 +3186,7 @@ impl RustCord {
                             }
                         }
                         ui.add_space(2.0);
-                        ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+                        ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                     });
                     // Discord's header line is 22 px: the text follows 2 px sooner.
                     ui.add_space(-2.0);
@@ -3484,7 +3496,7 @@ impl RustCord {
                         }
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+                    ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
             } else if !m.content.is_empty() && !link_only_media(m) {
                 // "(edited)" goes at the end of the text, when it ends in a line of text.
@@ -3517,7 +3529,9 @@ impl RustCord {
                                 .and_then(|c| self.store.channels.get(&c))
                                 .map(|c| format!("#{} • ", Store::channel_label(c)))
                                 .unwrap_or_default();
-                            ui.label(RichText::new(format!("{origin}{}", format_timestamp(&s.timestamp))).size(12.0).color(t.text_muted));
+                            // Discord's: the time today, "Yesterday at …", a weekday within the week.
+                            let when = crate::dates::cached_iso(&s.timestamp, Shown::Relative(Relative::Recent));
+                            ui.label(RichText::new(format!("{origin}{when}")).size(12.0).color(t.text_muted));
                         });
                     });
                     let r = inner.response.rect;
@@ -4146,12 +4160,15 @@ impl RustCord {
                     }
                     Inline::Timestamp { unix, style } => {
                         // Discord: --background-mod-subtle, 3 px corners, 2 px padding.
-                        let galley = ui.painter().layout_no_wrap(format_unix(*unix, *style), FontId::proportional(size), color);
+                        let galley = ui.painter().layout_no_wrap(format_unix(*unix, *style).to_string(), FontId::proportional(size), color);
                         let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 4.0, galley.size().y), Sense::hover());
                         ui.painter().rect_filled(rect, 3.0, crate::style::rgba(151, 151, 159, 31));
                         ui.painter().galley(pos2(rect.left() + 2.0, rect.top()), galley, color);
-                        if let Some(d) = chrono::DateTime::from_timestamp(*unix, 0) {
-                            r.on_hover_text(d.with_timezone(&chrono::Local).format("%A, %-d %B %Y %H:%M").to_string());
+                        // Discord's tooltip: the full date ("Saturday, December 5, 2026 at 5:51 PM").
+                        if crate::dates::local(*unix).is_some() {
+                            r.on_hover_ui(|ui| {
+                                ui.label(&*crate::dates::cached(*unix, Shown::Format(Format::FullDateTime)));
+                            });
                         }
                     }
                 }
@@ -5175,7 +5192,7 @@ impl RustCord {
                         ui.label(RichText::new(note).font(crate::style::medium(text_px())).color(t.header_primary));
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+                    ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
             }
             18 => {
@@ -5199,7 +5216,7 @@ impl RustCord {
                     ui.label(RichText::new(crate::i18n::tr("threads")).font(crate::style::medium(text_px())).color(t.header_primary));
                     ui.label(RichText::new(".").size(text_px()).color(t.text_muted));
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+                    ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
                 ui.add_space(-1.0);
                 self.thread_card(ui, thread, &name, actions);
@@ -5219,7 +5236,7 @@ impl RustCord {
                     ui.label(RichText::new(&question).font(crate::style::medium(text_px())).color(t.header_primary));
                     ui.label(RichText::new(crate::i18n::tr(" has closed.")).size(text_px()).color(t.text_muted));
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+                    ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
                 ui.add_space(1.0);
                 let (card, _) = ui.allocate_exact_size(vec2(ui.available_width().min(380.0), 56.0), Sense::hover());

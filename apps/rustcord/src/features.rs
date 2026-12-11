@@ -420,6 +420,11 @@ pub struct LocalPrefs {
     /// UI zoom (1.0 = 100%).
     pub zoom: f32,
     pub reduced_motion: bool,
+    /// Settings → Language & Time → Time format: 1 12-hour, 2 24-hour, else
+    /// Auto (the language's own clock, Discord's default). None until chosen.
+    pub time_format: Option<u8>,
+    /// The 24-hour switch from before Auto existed: read, no longer written.
+    #[serde(skip_serializing)]
     pub hour24: bool,
     /// Server list + channel list width (Discord: 375 by default, dragged
     /// between 264 and 432).
@@ -587,6 +592,16 @@ impl Default for Experiments {
 }
 
 impl LocalPrefs {
+    /// The clock Time format picks (a 24-hour switch turned on before Auto
+    /// existed still counts).
+    pub fn clock(&self) -> crate::dates::Clock {
+        match self.time_format {
+            Some(v) => crate::dates::Clock::from_u8(v),
+            None if self.hour24 => crate::dates::Clock::H23,
+            None => crate::dates::Clock::Auto,
+        }
+    }
+
     /// Streamer Mode is on and hiding this.
     pub fn streaming_hides(&self, what: fn(&LocalPrefs) -> bool) -> bool {
         self.streamer_mode && what(self)
@@ -605,7 +620,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { zoom: 1.0, reduced_motion: false, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
+        Self { zoom: 1.0, reduced_motion: false, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -829,7 +844,7 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::IMAGE_ALT.store(prefs.image_descriptions, Relaxed);
     crate::ui::LEGACY_INPUT.store(prefs.legacy_chat_input, Relaxed);
     crate::diagnostics::set_debug(prefs.debug_logging);
-    crate::ui::HOUR24.store(prefs.hour24, Relaxed);
+    crate::dates::set_clock(prefs.clock());
     crate::spellcheck::ENABLED.store(prefs.spellcheck, Relaxed);
     crate::ui::STICKER_ANIM.store(prefs.animate_stickers.min(2), Relaxed);
 }
@@ -1841,11 +1856,11 @@ mod tests {
 
     #[test]
     fn a_first_save_or_a_missing_file_writes_everything() {
-        let now = json!({ "zoom": 1.1, "hour24": true });
+        let now = json!({ "zoom": 1.1, "time_format": 2 });
         assert_eq!(merge_changed(None, Some(&now), &now), now);
         assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), None, &now), now);
         // A field the file doesn't have yet (a newer RustCord's) is added.
-        assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), Some(&now), &now), json!({ "zoom": 1.5, "hour24": true }));
+        assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), Some(&now), &now), json!({ "zoom": 1.5, "time_format": 2 }));
     }
 
     #[test]

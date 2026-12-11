@@ -1742,8 +1742,7 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
         if chrono::Timelike::minute(&at) % 2 != 0 || x > plot.right() - 16.0 {
             continue;
         }
-        let label = at.format(crate::ui::time_fmt()).to_string();
-        let label = label.strip_prefix('0').unwrap_or(&label);
+        let label = crate::dates::format(&at, crate::dates::Format::Time);
         p.text(pos2(x, plot.bottom() + 11.0), Align2::CENTER_CENTER, label, small.clone(), t.text_muted);
     }
     let points: Vec<egui::Pos2> = pings

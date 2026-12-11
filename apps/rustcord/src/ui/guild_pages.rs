@@ -261,7 +261,7 @@ fn local_at(date: NaiveDate, minutes: u32) -> Option<DateTime<Local>> {
 
 fn clock(minutes: u32) -> String {
     let t = chrono::NaiveTime::from_hms_opt(minutes / 60, minutes % 60, 0).unwrap_or_default();
-    t.format(if super::hour24() { "%H:%M" } else { "%-I:%M %p" }).to_string()
+    crate::dates::format(&NaiveDate::default().and_time(t), crate::dates::Format::Time)
 }
 
 /// Discord's Members table times: "17 hrs ago", "4 months ago".
@@ -278,18 +278,13 @@ fn ago(secs: i64) -> String {
     crate::i18n::trf(if n == 1 { one } else { many }, &[("n", &n)])
 }
 
-/// "Today at 7:00 PM", "Tomorrow at …", "Sat 8 Nov at …".
+/// "Today at 7:00 PM", "Tomorrow at …" (Discord's calendar words), else
+/// "Sat, Nov 8 · 7:00 PM".
 fn event_when(start: DateTime<Utc>) -> String {
     let l = start.with_timezone(&Local);
-    let today = Local::now().date_naive();
-    let day = if l.date_naive() == today {
-        crate::i18n::tr("Today").to_string()
-    } else if Some(l.date_naive()) == today.succ_opt() {
-        crate::i18n::tr("Tomorrow").to_string()
-    } else {
-        l.format("%a %-d %b").to_string()
-    };
-    crate::i18n::trf("{day} at {time}", &[("day", &day), ("time", &l.format(if super::hour24() { "%H:%M" } else { "%-I:%M %p" }))])
+    crate::dates::day_words(&l).unwrap_or_else(|| {
+        format!("{} · {}", crate::dates::format(&l, crate::dates::Format::ShortWeekdayDate), crate::dates::format(&l, crate::dates::Format::Time))
+    })
 }
 
 pub(super) fn has_feature(g: &Guild, f: &str) -> bool {
@@ -1250,8 +1245,10 @@ impl RustCord {
                             match when {
                                 Some(w) => {
                                     ui.painter_at(cell).text(pos2(cell.left(), cy), Align2::LEFT_CENTER, ago((now - w).num_seconds()), FontId::proportional(13.5), t.text_normal);
-                                    let full_date = w.with_timezone(&Local).format("%-d %B %Y, %H:%M").to_string();
-                                    ui.interact(cell, egui::Id::new(("gp_member_cell", row.user.id.0, i)), Sense::hover()).on_hover_text(full_date);
+                                    // Discord's Members table: "Dec 5, 2026, 5:51 PM", made only while hovered.
+                                    ui.interact(cell, egui::Id::new(("gp_member_cell", row.user.id.0, i)), Sense::hover()).on_hover_ui(|ui| {
+                                        ui.label(&*crate::dates::cached(w.timestamp(), crate::dates::Shown::Format(crate::dates::Format::ShortMonthDateTime)));
+                                    });
                                 }
                                 None => {
                                     ui.painter().text(pos2(cell.left(), cy), Align2::LEFT_CENTER, "—", FontId::proportional(13.5), t.text_muted);

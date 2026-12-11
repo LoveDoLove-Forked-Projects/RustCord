@@ -66,6 +66,7 @@ pub mod voice_notice;
 pub mod updates;
 
 use crate::app::{RustCord, Screen};
+use crate::dates::{Format, Relative, Shown};
 use crate::style::{color_for, icon, icon_font, Theme};
 use discord::model::channel_kind;
 use eframe::egui::{
@@ -783,8 +784,6 @@ pub static STICKER_ANIM: std::sync::atomic::AtomicU8 = std::sync::atomic::Atomic
 pub fn sticker_animation() -> u8 {
     STICKER_ANIM.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// Settings → Language & Time → 24-hour clock.
-pub static HOUR24: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Accessibility choices read all over the UI (set by `features::apply_prefs`).
 pub static CHAT_TEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16.0f32.to_bits());
 pub static GROUP_SPACING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16.0f32.to_bits());
@@ -837,20 +836,6 @@ pub static SPOILERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 /// The chat text size in px (Accessibility → Text size in chat).
 pub fn chat_text() -> f32 {
     f32::from_bits(CHAT_TEXT.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-fn hour24() -> bool {
-    HOUR24.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Clock format for message times: "06:53 pm" or "18:53".
-pub fn time_fmt() -> &'static str {
-    if hour24() {
-        "%H:%M"
-    } else {
-        // Discord's: "5:51 PM", not "05:51 pm".
-        "%-I:%M %p"
-    }
 }
 
 /// URI to draw a GIF with: the frame the shared player (`video`) is on while
@@ -2512,38 +2497,34 @@ pub fn switch_mark(ui: &Ui, c: egui::Pos2, on: bool, color: Color32) {
     }
 }
 
-pub fn format_timestamp(ts: &str) -> String {
-    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) else { return String::new() };
-    let local = dt.with_timezone(&chrono::Local);
-    let today = chrono::Local::now().date_naive();
-    let day = local.date_naive();
-    if day == today {
-        local.format(time_fmt()).to_string()
-    } else if Some(day) == today.pred_opt() {
-        crate::i18n::trf("Yesterday at {time}", &[("time", &local.format(time_fmt()))])
-    } else {
-        format!("{}, {}", local.format("%d/%m/%Y"), local.format(time_fmt()))
-    }
+/// A message's time as its header shows it, in RustCord's language: the time
+/// today, "Yesterday at 5:51 PM", else the date and time (Discord web's).
+pub fn format_timestamp(ts: &str) -> std::rc::Rc<str> {
+    crate::dates::cached_iso(ts, Shown::Relative(Relative::Message))
 }
 
-pub fn short_time(ts: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|dt| dt.with_timezone(&chrono::Local).format(time_fmt()).to_string())
-        .unwrap_or_default()
+/// Just the time of a message: "5:51 PM".
+pub fn short_time(ts: &str) -> std::rc::Rc<str> {
+    crate::dates::cached_iso(ts, Shown::Format(Format::Time))
 }
 
-/// Discord `<t:unix:style>` timestamps.
-pub fn format_unix(unix: i64, style: char) -> String {
-    let Some(dt) = chrono::DateTime::from_timestamp(unix, 0) else { return unix.to_string() };
-    let local = dt.with_timezone(&chrono::Local);
-    match style {
-        't' => local.format(time_fmt()).to_string(),
-        'T' => local.format(if hour24() { "%H:%M:%S" } else { "%-I:%M:%S %p" }).to_string(),
-        'd' => local.format("%m/%d/%Y").to_string(),
-        'D' => local.format("%B %-d, %Y").to_string(),
-        'F' => format!("{} {}", local.format("%A, %B %-d, %Y"), local.format(time_fmt())),
-        'R' => relative_time(unix - chrono::Utc::now().timestamp()),
-        _ => format!("{} {}", local.format("%B %-d, %Y"), local.format(time_fmt())),
+/// Discord `<t:unix:style>` timestamps, as Discord web writes each style.
+pub fn format_unix(unix: i64, style: char) -> std::rc::Rc<str> {
+    let format = match style {
+        't' => Format::Time,
+        'T' => Format::TimeSeconds,
+        'd' => Format::Date,
+        'D' => Format::LongDate,
+        'F' => Format::FullDateTime,
+        's' => Format::DateTime,
+        'S' => Format::DateTimeSeconds,
+        // "in 3 days": changes as time passes, so it isn't kept.
+        'R' => return relative_time(unix - chrono::Utc::now().timestamp()).into(),
+        _ => Format::LongDateTime,
+    };
+    match crate::dates::local(unix) {
+        Some(_) => crate::dates::cached(unix, Shown::Format(format)),
+        None => unix.to_string().into(),
     }
 }
 

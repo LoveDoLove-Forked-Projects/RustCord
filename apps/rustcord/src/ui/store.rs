@@ -592,7 +592,7 @@ fn subscription_card(ui: &mut Ui, sub: Option<&Subscription>, w: f32) -> Option<
         Some(s) => {
             let plan = s.items.first().map_or("Nitro", |i| plan_name(i.plan_id.0));
             ui.painter().text(pos2(x, rect.top() + 32.0), Align2::LEFT_CENTER, plan, strong(22.0), Color32::WHITE);
-            let end = s.current_period_end.as_deref().and_then(parse_time).map(|d| d.format("%-d %B %Y").to_string());
+            let end = s.current_period_end.as_deref().and_then(parse_time).map(|d| crate::dates::format(&d, crate::dates::Format::LongDate));
             let line = match (s.canceled_at.is_some() || s.status == 3, end) {
                 (true, Some(d)) => crate::i18n::trf("Ends on {date}", &[("date", &d)]),
                 (false, Some(d)) => crate::i18n::trf("Renews on {date}", &[("date", &d)]),
@@ -600,7 +600,7 @@ fn subscription_card(ui: &mut Ui, sub: Option<&Subscription>, w: f32) -> Option<
             };
             ui.painter().text(pos2(x, rect.top() + 62.0), Align2::LEFT_CENTER, line, FontId::proportional(15.0), crate::style::rgba(255, 255, 255, 230));
             if let Some(since) = s.created_at.as_deref().and_then(parse_time) {
-                ui.painter().text(pos2(x, rect.top() + 86.0), Align2::LEFT_CENTER, crate::i18n::trf("Subscriber since {date}", &[("date", &since.format("%B %Y"))]), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 190));
+                ui.painter().text(pos2(x, rect.top() + 86.0), Align2::LEFT_CENTER, crate::i18n::trf("Subscriber since {date}", &[("date", &crate::dates::format(&since, crate::dates::Format::MonthYear))]), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 190));
             }
             let br = Rect::from_min_size(pos2(rect.right() - 24.0 - 190.0, rect.center().y - 20.0), vec2(190.0, 40.0));
             if button_at(ui, br, egui::Id::new("nitro_manage"), "Manage Subscription", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).on_hover_text(crate::i18n::tr("Opens on discord.com")).clicked() {
@@ -678,7 +678,7 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     }
     if let Some(end) = parse_time(&q.config.expires_at) {
         let left = end - now;
-        let text = if left.num_hours() < 48 && left.num_hours() >= 0 { crate::i18n::trf("Ends in {hours}h", &[("hours", &left.num_hours().max(1))]) } else { crate::i18n::trf("Ends {date}", &[("date", &end.format("%d/%m"))]) };
+        let text = if left.num_hours() < 48 && left.num_hours() >= 0 { crate::i18n::trf("Ends in {hours}h", &[("hours", &left.num_hours().max(1))]) } else { crate::i18n::trf("Ends {date}", &[("date", &crate::dates::format(&end, crate::dates::Format::DayMonth))]) };
         ui.painter().text(pos2(hero.right() - 14.0, hero.bottom() - 14.0), Align2::RIGHT_CENTER, text, small.clone(), crate::style::rgba(255, 255, 255, 220));
     }
 

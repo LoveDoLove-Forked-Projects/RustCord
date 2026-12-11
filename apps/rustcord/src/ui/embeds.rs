@@ -73,20 +73,10 @@ fn emoji_url(e: &ReactionEmoji) -> Option<String> {
     }
 }
 
-/// "Today at 6:53 pm" / "Yesterday at …" / "04/11/2026 6:53 pm", like
-/// Discord's embed footers.
-fn footer_time(ts: &str) -> String {
-    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) else { return String::new() };
-    let local = dt.with_timezone(&chrono::Local);
-    let today = chrono::Local::now().date_naive();
-    let time = local.format(super::time_fmt());
-    if local.date_naive() == today {
-        crate::i18n::trf("Today at {time}", &[("time", &time)])
-    } else if Some(local.date_naive()) == today.pred_opt() {
-        crate::i18n::trf("Yesterday at {time}", &[("time", &time)])
-    } else {
-        format!("{} {time}", local.format("%d/%m/%Y"))
-    }
+/// "Today at 5:51 PM" / "Yesterday at …" / "12/5/26", like Discord's embed
+/// footers.
+fn footer_time(ts: &str) -> std::rc::Rc<str> {
+    crate::dates::cached_iso(ts, crate::dates::Shown::Relative(crate::dates::Relative::Calendar))
 }
 
 /// What an embed shows, decided the way Discord's client does.
@@ -718,7 +708,7 @@ impl RustCord {
                 let mut footer_text = footer.map(|f| f.text.clone()).unwrap_or_default();
                 if let Some(ts) = &e.timestamp {
                     let when = footer_time(ts);
-                    footer_text = if footer_text.is_empty() { when } else { format!("{footer_text} • {when}") };
+                    footer_text = if footer_text.is_empty() { when.to_string() } else { format!("{footer_text} • {when}") };
                 }
                 let footer_font = crate::style::medium(12.0);
                 let footer_w = if footer_text.is_empty() { 0.0 } else { super::text_emoji_width(ui, &footer_text, &footer_font) + if footer_icon.is_some() { 28.0 } else { 0.0 } };

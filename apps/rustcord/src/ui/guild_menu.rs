@@ -913,10 +913,11 @@ fn hours_label(h: u32) -> String {
     }
 }
 
-/// "Muted until 21:30" (today) or "Muted until 24/11/2026, 21:30".
+/// "Muted until 9:30 PM" (today) or "Muted until 11/24/26, 9:30 PM".
 pub(super) fn mute_until_label(end: &str) -> Option<String> {
     let end = chrono::DateTime::parse_from_rfc3339(end).ok()?.with_timezone(&chrono::Local);
-    let when = if end.date_naive() == chrono::Local::now().date_naive() { end.format("%H:%M").to_string() } else { end.format("%d/%m/%Y, %H:%M").to_string() };
+    let format = if end.date_naive() == chrono::Local::now().date_naive() { crate::dates::Format::Time } else { crate::dates::Format::DateTime };
+    let when = crate::dates::format(&end, format);
     Some(crate::i18n::trf("Muted until {when}", &[("when", &when)]))
 }
 

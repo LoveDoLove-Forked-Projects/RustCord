@@ -566,7 +566,7 @@ impl RustCord {
                             }
                             super::bot_badge(ui, t, &m.author);
                             ui.add_space(2.0);
-                            ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+                            ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                         });
                         // The chat's 22 px header line.
                         ui.add_space(-2.0);
@@ -612,7 +612,7 @@ impl RustCord {
             }
             plain(ui, ".");
             ui.add_space(4.0);
-            ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+            ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
         });
     }
 
@@ -939,7 +939,7 @@ impl RustCord {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(bold(self.author_name(m)).size(15.0).color(t.header_primary));
-                    ui.label(RichText::new(format_timestamp(&m.timestamp)).size(11.5).color(t.text_muted));
+                    ui.label(RichText::new(&*format_timestamp(&m.timestamp)).size(11.5).color(t.text_muted));
                 });
                 if !m.content.is_empty() {
                     self.render_markdown_sized(ui, m, &m.content, 14.0, t.text_normal, actions);

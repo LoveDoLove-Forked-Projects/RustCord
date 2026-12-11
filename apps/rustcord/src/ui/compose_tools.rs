@@ -41,15 +41,15 @@ fn shadow() -> Shadow {
     Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) }
 }
 
-/// "9:00 AM" (menus) — or "09:00" with the 24-hour clock on.
+/// "9:00 AM", or as the language and Settings → Time format write it.
 fn clock_upper(t: &DateTime<Local>) -> String {
-    if super::hour24() { t.format("%H:%M").to_string() } else { t.format("%-I:%M %p").to_string() }
+    crate::dates::format(t, crate::dates::Format::Time)
 }
 
-/// "6 November at 1:00 pm", for the bar above the composer.
+/// "November 6 at 1:00 PM", for the bar above the composer.
 pub(super) fn schedule_label(t: &DateTime<Local>) -> String {
-    let time = if super::hour24() { t.format("%H:%M").to_string() } else { t.format("%-I:%M %P").to_string() };
-    crate::i18n::trf("{date} at {time}", &[("date", &t.format("%-d %B")), ("time", &time)])
+    let date = crate::dates::format(t, crate::dates::Format::LongDayMonth);
+    crate::i18n::trf("{date} at {time}", &[("date", &date), ("time", &clock_upper(t))])
 }
 
 /// Discord's quick picks: the next 9 AM and 1 PM, and Monday 9 AM.
@@ -732,7 +732,7 @@ impl RustCord {
                     ui.add_space(8.0);
                     let fmt = |m: u32| {
                         let tt = chrono::NaiveTime::from_hms_opt(m / 60, m % 60, 0).unwrap_or_default();
-                        if super::hour24() { tt.format("%H:%M").to_string() } else { tt.format("%I:%M %P").to_string() }
+                        crate::dates::format(&NaiveDate::default().and_time(tt), crate::dates::Format::Time)
                     };
                     ui.scope(|ui| {
                         input_look(ui, &t);

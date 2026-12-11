@@ -11,6 +11,7 @@
 
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
+use crate::dates::Clock;
 use crate::style::{bold, icon, icon_font, overlay, Theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Button, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
@@ -2827,9 +2828,10 @@ impl RustCord {
         }
         ui.add_space(24.0);
         subheading(ui, t, "Time format");
-        for (on, title) in [(false, "12-hour"), (true, "24-hour")] {
-            if radio_row(ui, t, title, "", self.prefs.hour24 == on) && self.prefs.hour24 != on {
-                self.prefs.hour24 = on;
+        let current = self.prefs.clock();
+        for (clock, title) in [(Clock::Auto, "Auto"), (Clock::H12, "12-hour"), (Clock::H23, "24-hour")] {
+            if radio_row(ui, t, title, "", current == clock) && current != clock {
+                self.prefs.time_format = Some(clock.as_u8());
                 self.save_prefs();
             }
         }
@@ -3706,7 +3708,7 @@ fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, S
         Status::Idle => (concat!("RustCord ", env!("CARGO_PKG_VERSION")).into(), "Automatic updates are off.".into()),
         Status::Checking => ("Checking for updates\u{2026}".into(), String::new()),
         Status::UpToDate(at) => {
-            let clock = if super::hour24() { at.format("%H:%M") } else { at.format("%-I:%M %p") };
+            let clock = crate::dates::format(at, crate::dates::Format::Time);
             ("RustCord is up to date".into(), crate::i18n::trf("Checked at {clock}.", &[("clock", &clock)]))
         }
         Status::Downloading { version, done, total } => (crate::i18n::trf("Downloading RustCord {version}\u{2026}", &[("version", version)]), crate::i18n::trf("{done} of {total} MB", &[("done", &format!("{:.1}", mb(*done))), ("total", &format!("{:.1}", mb(*total)))])),
@@ -3743,9 +3745,10 @@ fn scope_text(scope: &str) -> String {
     .to_string()
 }
 
-/// "19 December 2026" from an ISO-8601 time (empty if it isn't one).
+/// "December 19, 2026" (Discord's "LL", in RustCord's language) from an
+/// ISO-8601 time; empty if it isn't one.
 fn long_date(iso: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(iso).map(|d| d.with_timezone(&chrono::Local).format("%-d %B %Y").to_string()).unwrap_or_default()
+    chrono::DateTime::parse_from_rfc3339(iso).map(|d| crate::dates::format(&d.with_timezone(&chrono::Local), crate::dates::Format::LongDate)).unwrap_or_default()
 }
 
 /// An amount in a currency's smallest unit, as Discord's receipts show it.

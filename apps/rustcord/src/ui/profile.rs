@@ -354,23 +354,10 @@ fn british() -> bool {
     discord::http::account_locale().as_deref() == Some("en-GB")
 }
 
-/// Discord's short date (Member Since): "Oct 18, 2024", or "18 Oct 2024"
-/// ("16 Sept 2019") in British English.
-fn short_date(ms: u64) -> String {
-    let Some(d) = chrono::DateTime::from_timestamp_millis(ms as i64).map(|d| d.with_timezone(&chrono::Local)) else {
-        return String::new();
-    };
-    short_date_in(d.date_naive(), british())
-}
-
-fn short_date_in(d: chrono::NaiveDate, british: bool) -> String {
-    use chrono::Datelike;
-    if british {
-        let month = if d.month() == 9 { "Sept".to_string() } else { d.format("%b").to_string() };
-        format!("{} {month} {}", d.day(), d.year())
-    } else {
-        format!("{} {}, {}", d.format("%b"), d.day(), d.year())
-    }
+/// Discord's short date (Member Since) in RustCord's language: "Oct 18, 2024",
+/// "18 Oct 2024" ("16 Sept 2019") in British English, "18 oct. 2024"…
+fn short_date(ms: u64) -> std::rc::Rc<str> {
+    crate::dates::cached((ms / 1000) as i64, crate::dates::Shown::Format(crate::dates::Format::ShortMonthDate))
 }
 
 /// One account under a full profile's Connections, as Discord draws it
@@ -1863,7 +1850,7 @@ impl RustCord {
                     let (logo, lr) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
                     egui::Image::new(super::brand_icons::discord_logo(0xdbdee1)).paint_at(ui, Rect::from_center_size(logo.center(), vec2(16.0, 16.0)));
                     lr.on_hover_text("Discord");
-                    ui.label(RichText::new(short_date(user.id.timestamp_ms())).size(14.0).color(t.text_normal));
+                    ui.label(RichText::new(&*short_date(user.id.timestamp_ms())).size(14.0).color(t.text_normal));
                     let joined = member.as_ref().and_then(|m| m.joined_at.as_deref()).and_then(|j| chrono::DateTime::parse_from_rfc3339(j).ok());
                     if let (Some(d), Some(gs)) = (joined, guild.and_then(|g| self.store.guilds.get(&g))) {
                         // Discord's divider: a 4 px dot in the subtle colour, 8 px either side.
@@ -1881,7 +1868,7 @@ impl RustCord {
                             }
                         }
                         ir.on_hover_text(&gs.guild.name);
-                        ui.label(RichText::new(short_date(d.timestamp_millis().max(0) as u64)).size(14.0).color(t.text_normal));
+                        ui.label(RichText::new(&*short_date(d.timestamp_millis().max(0) as u64)).size(14.0).color(t.text_normal));
                     }
                 });
             }
@@ -3865,7 +3852,7 @@ impl RustCord {
                 }
                 ui.label(bold(crate::i18n::tr("Member Since")).size(12.0).color(t.header_secondary));
                 ui.add_space(2.0);
-                let mut since = short_date(u.id.timestamp_ms());
+                let mut since = short_date(u.id.timestamp_ms()).to_string();
                 let joined = profile.as_ref().and_then(|p| p.guild_member.as_ref()).and_then(|m| m.joined_at.as_deref()).and_then(|j| chrono::DateTime::parse_from_rfc3339(j).ok());
                 if let (Some(d), Some(gs)) = (joined, guild.and_then(|g| self.store.guilds.get(&g))) {
                     since = format!("{since}  •  {} {}", gs.guild.name, short_date(d.timestamp_millis().max(0) as u64));
@@ -4462,14 +4449,6 @@ mod tests {
         assert_eq!(status_quote("Replied", "ferris", ".gg/example") + "nice", "> -# *Replied to ferris's status*\n> .gg/example\nnice");
         // An emoji-only status has nothing to quote.
         assert_eq!(status_quote("Reacted", "ferris", "") + "🔥", "> -# *Reacted to ferris's status*\n🔥");
-    }
-
-    #[test]
-    fn dates_follow_the_account_language() {
-        let d = chrono::NaiveDate::from_ymd_opt(2024, 10, 18).unwrap();
-        assert_eq!(short_date_in(d, false), "Oct 18, 2024");
-        assert_eq!(short_date_in(d, true), "18 Oct 2024");
-        assert_eq!(short_date_in(chrono::NaiveDate::from_ymd_opt(2019, 9, 16).unwrap(), true), "16 Sept 2019");
     }
 
     #[test]

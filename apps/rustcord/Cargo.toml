@@ -115,6 +115,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
     "Win32_UI_Accessibility", "Win32_System_Threading",
     # Which games are running, with Detect Running Games on (src/games.rs).
     "Win32_System_Diagnostics_ToolHelp"] }
+# The tray icon's mic and headphones, drawn from RustCord's icon font as egui
+# draws it (already in the graph through egui).
+ab_glyph = "0.2"
 # Video decoding (Media Foundation), the spell checker and COM helpers.
 windows = { version = "0.58", features = [
     "Foundation_Numerics",

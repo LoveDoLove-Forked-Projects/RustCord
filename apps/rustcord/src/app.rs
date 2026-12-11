@@ -508,6 +508,11 @@ pub struct RustCord {
     badge_at: Option<Instant>,
     /// The window had a taskbar button when the badge was last looked at.
     badge_button: bool,
+    /// Something is unread, as the badge counts it (also while the window,
+    /// in the tray, has no button for the badge).
+    anything_unread: bool,
+    /// What the tray icon and its menu show.
+    tray_state: crate::tray::TrayState,
     /// Where the last Windows notification came from (clicking it goes there).
     notified: Option<(Option<Id>, Id)>,
     /// Windows' light / dark mode, looked at every few seconds while followed.
@@ -885,6 +890,8 @@ impl RustCord {
             badge: crate::tray::Badge::None,
             badge_at: None,
             badge_button: false,
+            anything_unread: false,
+            tray_state: Default::default(),
             notified: None,
             device_theme_at: None,
             tray,
@@ -1209,6 +1216,24 @@ impl RustCord {
                         self.settings_tab = SettingsTab::About;
                         self.settings_open = true;
                     }
+                }
+                TrayAction::CheckForUpdates => {
+                    self.show_window(ctx);
+                    self.settings_tab = SettingsTab::About;
+                    self.settings_open = true;
+                    if let Some(u) = &self.updater {
+                        u.check_now();
+                    }
+                }
+                #[cfg(windows)]
+                TrayAction::ToggleMute => self.toggle_self_mute(),
+                #[cfg(windows)]
+                TrayAction::ToggleDeafen => self.toggle_self_deaf(),
+                #[cfg(windows)]
+                TrayAction::VoiceSettings => {
+                    self.show_window(ctx);
+                    self.settings_tab = SettingsTab::VoiceVideo;
+                    self.settings_open = true;
                 }
                 TrayAction::Notification => {
                     self.show_window(ctx);
@@ -3717,6 +3742,7 @@ impl RustCord {
                 Badge::None
             }
         };
+        self.anything_unread = badge != Badge::None;
         // Windows drops the badge when there's no button for it: set on the
         // first frame (the window isn't shown yet), in the tray, or when
         // Explorer restarts. It's set again once the button is back.
@@ -3726,6 +3752,25 @@ impl RustCord {
         if button && (badge != self.badge || dropped) {
             self.badge = badge;
             crate::tray::set_badge(self.hwnd, badge);
+        }
+    }
+
+    /// The tray icon and its menu (Windows), as Discord's: how you are in
+    /// the call you're in, else whether anything is unread. Handed to the
+    /// tray only when that changes; its few icons are made once.
+    fn update_tray(&mut self) {
+        if !cfg!(windows) {
+            return;
+        }
+        let call = self.voice.as_ref().filter(|v| v.connected).map(|_| {
+            let (server_muted, server_deafened) = self.server_muted_me();
+            crate::tray::CallState { muted: self.self_mute || self.self_deaf, deafened: self.self_deaf, server_muted, server_deafened }
+        });
+        let speaking = call.is_some() && self.store.me_id().is_some_and(|me| self.is_speaking(me));
+        let state = crate::tray::TrayState { call, speaking, unread: self.anything_unread };
+        if state != self.tray_state {
+            self.tray_state = state;
+            crate::tray::set_tray_state(state);
         }
     }
 
@@ -4542,6 +4587,7 @@ impl eframe::App for RustCord {
         self.compose.paste_key = crate::clipboard::paste_pressed() && ctx.input(|i| i.focused);
         self.track_missed(ctx);
         self.update_badge();
+        self.update_tray();
         self.follow_device_theme();
         self.auto_ack(ctx);
         if self.screen == Screen::Main {

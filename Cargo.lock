@@ -6087,6 +6087,7 @@ dependencies = [
 name = "rustcord"
 version = "0.4.48"
 dependencies = [
+ "ab_glyph",
  "arboard",
  "base64 0.22.1",
  "bytemuck",

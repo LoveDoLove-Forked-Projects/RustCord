@@ -188,8 +188,19 @@ impl RustCord {
                     }
                     let green = updates::GREEN;
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(15.0), if ready { green } else { green.gamma_multiply(0.5) });
-                    let b = b.on_hover_text(if ready { updates::READY } else { updates::DOWNLOADING });
-                    update = ready && b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    // A copy that doesn't update itself: a new version is out,
+                    // on its release page.
+                    let out = self.updater.as_ref().filter(|u| !u.installs()).and_then(|u| if let crate::updater::Status::Available(v) = u.status() { Some(v) } else { None });
+                    let tip = match &out {
+                        Some(version) => crate::i18n::trf("RustCord {version} is out", &[("version", version)]),
+                        None => crate::i18n::tr(if ready { updates::READY } else { updates::DOWNLOADING }).to_string(),
+                    };
+                    let clicked = ready && b.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    if clicked && out.is_some() {
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::updater::LATEST_PAGE));
+                    } else {
+                        update = clicked;
+                    }
                 }
                 if update {
                     self.install_update(ctx);

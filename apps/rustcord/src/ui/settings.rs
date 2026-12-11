@@ -3705,7 +3705,8 @@ impl RustCord {
         );
         divider(ui, t);
         subheading(ui, t, "Updates");
-        let Some(updater) = &mut self.updater else {
+        let installed = self.updater.as_ref().is_some_and(|u| u.installs());
+        if !installed {
             let why = if cfg!(windows) {
                 "This copy of RustCord wasn't installed with RustCordSetup, so it doesn't update itself. New versions are on GitHub."
             } else if cfg!(target_os = "macos") {
@@ -3714,20 +3715,39 @@ impl RustCord {
                 "This copy of RustCord wasn't installed with install.sh from a release download, so it doesn't update itself. A package manager (the AUR, for one) updates the copies it installed. New versions are on GitHub."
             };
             note(ui, t, why);
+        }
+        let Some(updater) = &mut self.updater else {
             if secondary_button(ui, t, "Open Releases").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE));
             }
             return;
         };
-        let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
-        if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
-            updater.set_enabled(on);
+        if installed {
+            let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
+            if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
+                updater.set_enabled(on);
+            }
+        } else {
+            // Off unless switched on: until then this copy never contacts GitHub.
+            let desc = "RustCord looks on GitHub a minute after it starts and every 6 hours, and shows the green button at the top when a new version is out. Nothing is downloaded.";
+            if let Some(on) = toggle_row(ui, t, "Check for new versions", desc, updater.enabled()) {
+                updater.set_enabled(on);
+            }
+            if !updater.enabled() {
+                if secondary_button(ui, t, "Open Releases").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE));
+                }
+                return;
+            }
         }
         let status = updater.status();
         let ready = matches!(status, crate::updater::Status::Ready(_));
+        let out = matches!(status, crate::updater::Status::Available(_));
         let (title, desc) = update_status(&status, updater.enabled());
-        if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
-            if ready {
+        if button_row(ui, t, &title, &desc, if ready { "Restart" } else if out { "Open Releases" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
+            if out {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::LATEST_PAGE));
+            } else if ready {
                 self.install_update(ui.ctx());
             } else {
                 updater.check_now();
@@ -3751,6 +3771,7 @@ fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, S
         Status::Downloading { version, done, total } => (crate::i18n::trf("Downloading RustCord {version}\u{2026}", &[("version", version)]), crate::i18n::trf("{done} of {total} MB", &[("done", &format!("{:.1}", mb(*done))), ("total", &format!("{:.1}", mb(*total)))])),
         Status::Installing(version) => (crate::i18n::trf("Installing RustCord {version}\u{2026}", &[("version", version)]), String::new()),
         Status::Ready(version) => (crate::i18n::trf("RustCord {version} is ready", &[("version", version)]), "It's installed and starts the next time RustCord does. Restart to use it now.".into()),
+        Status::Available(version) => (crate::i18n::trf("RustCord {version} is out", &[("version", version)]), "Get it from the releases page.".into()),
         Status::Failed(e) => ("Couldn't update".into(), format!("{e}.")),
     }
 }

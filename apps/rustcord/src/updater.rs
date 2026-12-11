@@ -24,8 +24,14 @@
 //! off): on Windows the registry value `HKCU\Software\RustCord\AutoUpdate`
 //! (0 = off), also set on the installer's last page; elsewhere the file
 //! `auto-update` in the config folder ("0" = off). "Check for Updates" works
-//! either way. Copies that weren't installed (development builds among them)
-//! never check.
+//! either way.
+//!
+//! A release build that wasn't installed doesn't update itself. It can only
+//! say when a new version is out (the same green button, which opens the
+//! release page), and only once "Check for new versions" is switched on in
+//! Settings → About: the file `update-notice` in the config folder ("1" =
+//! on, off unless switched on). Until then it never contacts GitHub.
+//! Development builds never check.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -35,8 +41,9 @@ use std::time::{Duration, Instant};
 /// The latest published (not draft, not pre-release) release.
 const LATEST: &str = "https://api.github.com/repos/VRonGitHub/RustCord/releases/latest";
 /// The public page that redirects to the latest release's tag: read when the
-/// API's allowance (60 an hour per address without a login) is used up (#275).
-const LATEST_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases/latest";
+/// API's allowance (60 an hour per address without a login) is used up (#275),
+/// and opened by the green button of a copy that doesn't update itself.
+pub const LATEST_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases/latest";
 /// Where downloads come from (nothing else is installed).
 const DOWNLOADS: &str = "https://github.com/VRonGitHub/RustCord/releases/download/";
 pub const RELEASES_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases";
@@ -70,6 +77,8 @@ pub enum Status {
     Installing(String),
     /// Installed: RustCord starts as this version from now on.
     Ready(String),
+    /// Out, for a copy that doesn't update itself: it's on the release page.
+    Available(String),
     Failed(String),
 }
 
@@ -84,12 +93,16 @@ pub struct Updater {
     status: Arc<Mutex<Status>>,
     enabled: bool,
     check_now: Sender<()>,
-    install: Install,
+    /// None for a copy that wasn't installed: it only says when a new
+    /// version is out.
+    install: Option<Install>,
+    /// What the checking thread starts with, until it runs (see `spawn`).
+    unstarted: Option<(Receiver<()>, eframe::egui::Context, String, Duration)>,
 }
 
 impl Updater {
-    /// Start checking in the background, if this copy was installed (see the
-    /// module's notes). None otherwise.
+    /// Start checking in the background (see the module's notes). None for
+    /// a development build that wasn't installed.
     pub fn start(ctx: &eframe::egui::Context) -> Option<Self> {
         // Dev aid (`RUSTCORD_DEV_UPDATE_FROM=<version>`): a development build
         // acts as the installed copy at that version, checking right away,
@@ -97,14 +110,35 @@ impl Updater {
         // the real install, in %LOCALAPPDATA%\Programs\RustCord; elsewhere
         // the build itself has to be installed.
         let pretend = crate::diagnostics::dev_var("RUSTCORD_DEV_UPDATE_FROM").ok();
-        let install = Install::find(pretend.is_some())?;
+        let install = Install::find(pretend.is_some());
+        if install.is_none() && cfg!(debug_assertions) {
+            return None;
+        }
         let first = if pretend.is_some() { Duration::from_secs(5) } else { FIRST_CHECK };
         let version = pretend.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-        let status = Arc::new(Mutex::new(Status::Idle));
         let (check_now, wake) = std::sync::mpsc::channel();
-        let (shared, ctx, place) = (status.clone(), ctx.clone(), install.clone());
-        std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, &place, version, first)).ok()?;
-        Some(Self { status, enabled: enabled(), check_now, install })
+        let enabled = switched_on(install.is_some());
+        let mut updater = Self { status: Arc::new(Mutex::new(Status::Idle)), enabled, check_now, install, unstarted: Some((wake, ctx.clone(), version, first)) };
+        // A copy that only looks starts nothing until that's switched on.
+        if updater.install.is_some() || enabled {
+            updater.spawn();
+        }
+        Some(updater)
+    }
+
+    /// Start the checking thread (once).
+    fn spawn(&mut self) {
+        let Some((wake, ctx, version, first)) = self.unstarted.take() else { return };
+        let (shared, place) = (self.status.clone(), self.install.clone());
+        if let Err(e) = std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, place.as_ref(), version, first)) {
+            log::warn!("updater: couldn't start ({e})");
+        }
+    }
+
+    /// Whether new versions install themselves (an installed copy), or are
+    /// only announced.
+    pub fn installs(&self) -> bool {
+        self.install.is_some()
     }
 
     pub fn status(&self) -> Status {
@@ -115,36 +149,47 @@ impl Updater {
         self.enabled
     }
 
-    /// Turn automatic updates on or off (turning them on checks right away).
+    /// Turn automatic updates (or, for a copy that wasn't installed, "Check
+    /// for new versions") on or off. Turning them on checks right away.
     pub fn set_enabled(&mut self, on: bool) {
         self.enabled = on;
-        set_enabled(on);
-        log::info!("updater: automatic updates turned {}", if on { "on" } else { "off" });
-        if on && !self.status().busy() {
-            let _ = self.check_now.send(());
+        if self.install.is_some() {
+            set_enabled(on);
+            log::info!("updater: automatic updates turned {}", if on { "on" } else { "off" });
+        } else {
+            set_notice(on);
+            log::info!("updater: looking for new versions turned {}", if on { "on" } else { "off" });
+        }
+        if on {
+            self.spawn();
+            if !self.status().busy() {
+                let _ = self.check_now.send(());
+            }
         }
     }
 
-    /// "Check for Updates": also installs what it finds, when updates are off.
+    /// "Check for Updates": also installs what it finds, when updates are
+    /// off. A copy that only looks doesn't, while that's switched off.
     pub fn check_now(&self) {
-        if !self.status().busy() {
+        if (self.install.is_some() || self.enabled) && !self.status().busy() {
             let _ = self.check_now.send(());
         }
     }
 
-    /// The title bar's button: Some(true) when an update is ready, Some(false)
-    /// while one is being fetched.
+    /// The title bar's button: Some(true) when an update is ready (or, for a
+    /// copy that doesn't update itself, out), Some(false) while one is
+    /// being fetched.
     pub fn title_bar_button(&self) -> Option<bool> {
-        match self.status() {
-            Status::Ready(_) => Some(true),
+        match &*self.status.lock().ok()? {
+            Status::Ready(_) | Status::Available(_) => Some(true),
             Status::Downloading { .. } | Status::Installing(_) => Some(false),
             _ => None,
         }
     }
 
     /// The installed program (the new version, once one is ready).
-    pub fn exe(&self) -> PathBuf {
-        self.install.exe()
+    pub fn exe(&self) -> Option<PathBuf> {
+        self.install.as_ref().map(Install::exe)
     }
 }
 
@@ -417,7 +462,7 @@ fn run_installer(file: &Path, dir: &Path, version: &str) -> Result<(), String> {
 
 /// The background thread: `installed` is the running version, and the first
 /// check comes after `first`.
-fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, install: &Install, mut installed: String, first: Duration) {
+fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, install: Option<&Install>, mut installed: String, first: Duration) {
     let set = |s: Status| {
         if let Ok(mut current) = status.lock() {
             *current = s;
@@ -426,7 +471,9 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("RustCord").build() else { return };
-    install.clean_up();
+    if let Some(install) = install {
+        install.clean_up();
+    }
     let mut next = Instant::now() + first;
     loop {
         let asked = match wake.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -436,10 +483,28 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         };
         if !asked {
             next = Instant::now() + EVERY;
-            if !enabled() {
+            if !switched_on(install.is_some()) {
                 continue;
             }
         }
+        let Some(install) = install else {
+            // Only look: nothing is put over a copy that wasn't installed.
+            let out = status.lock().ok().and_then(|s| if let Status::Available(v) = &*s { Some(v.clone()) } else { None });
+            set(Status::Checking);
+            match runtime.block_on(latest(&client)) {
+                Ok((version, _)) if newer(&version, &installed) => {
+                    log::info!("updater: RustCord {version} is out");
+                    set(Status::Available(version));
+                }
+                Ok(_) => set(Status::UpToDate(chrono::Local::now())),
+                // (A version found out stays out.)
+                Err(e) => {
+                    log::warn!("updater: {e}");
+                    set(out.map_or(Status::Failed(e), Status::Available));
+                }
+            }
+            continue;
+        };
         let ready = status.lock().ok().and_then(|s| if let Status::Ready(v) = &*s { Some(v.clone()) } else { None });
         set(Status::Checking);
         match runtime.block_on(update(&client, install, &installed, &set)) {
@@ -492,9 +557,8 @@ fn signed_by(key: &[u8; 32], version: &str, sha256: &str, signature: &str) -> bo
     key.verify_strict(update_message(version, sha256).as_bytes(), &Signature::from_bytes(&bytes)).is_ok()
 }
 
-/// Install the latest release if it is newer than `installed`: its version
-/// when it was.
-async fn update(client: &reqwest::Client, install: &Install, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
+/// The latest release's version, and GitHub's description of it.
+async fn latest(client: &reqwest::Client) -> Result<(String, serde_json::Value), String> {
     let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
     let answer = client.get(LATEST).header("Accept", "application/vnd.github+json").send().await.map_err(offline)?;
     let release: serde_json::Value = if matches!(answer.status().as_u16(), 403 | 429) {
@@ -505,6 +569,13 @@ async fn update(client: &reqwest::Client, install: &Install, installed: &str, se
         answer.error_for_status().map_err(offline)?.json().await.map_err(offline)?
     };
     let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?;
+    Ok((version, release))
+}
+
+/// Install the latest release if it is newer than `installed`: its version
+/// when it was.
+async fn update(client: &reqwest::Client, install: &Install, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
+    let (version, release) = latest(client).await?;
     if !newer(&version, installed) {
         return Ok(None);
     }
@@ -613,6 +684,29 @@ fn newer(a: &str, b: &str) -> bool {
     a.resize(len, 0);
     b.resize(len, 0);
     a > b
+}
+
+/// This copy's switch: automatic updates for an installed copy, else
+/// "Check for new versions".
+fn switched_on(installed: bool) -> bool {
+    if installed {
+        enabled()
+    } else {
+        notice_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1")
+    }
+}
+
+/// "Check for new versions" (a copy that wasn't installed): this file in the
+/// config folder, "1" = on.
+fn notice_file() -> Option<PathBuf> {
+    crate::paths::config_dir().map(|d| d.join("update-notice"))
+}
+
+fn set_notice(on: bool) {
+    let Some(file) = notice_file() else { return };
+    if let Err(e) = std::fs::write(&file, if on { "1\n" } else { "0\n" }) {
+        log::warn!("updater: couldn't save the setting ({e})");
+    }
 }
 
 #[cfg(windows)]

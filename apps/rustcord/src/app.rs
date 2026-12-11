@@ -4763,6 +4763,15 @@ impl eframe::App for RustCord {
                 }
             }
         }
+        // A Discord link clicked in a message goes there in RustCord; one to
+        // a place RustCord can't show opens on the web.
+        if let Some(url) = crate::ui::leaving::take_in_app(ctx) {
+            if self.open_in_app(&url) {
+                ctx.request_repaint();
+            } else {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
         // Links come from other people (messages, embeds, profiles, a game's
         // Rich Presence buttons). Only web addresses are handed to Windows:
         // anything else (`file:`, a program's own scheme, a network path)

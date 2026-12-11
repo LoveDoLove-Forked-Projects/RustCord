@@ -64,6 +64,7 @@ pub enum UiAction {
     FetchReactors { channel: Id, msg: Id, emoji: ReactionEmoji, count: u32 },
     /// A `</command:id>` mention was clicked: put it in the message box.
     UseCommand(String),
+    /// A link in an embed or a bot's link button was clicked (see `leaving::open_link`).
     OpenUrl(String),
     /// A bot button / select menu was used.
     Interact { channel: Id, msg: Id, component_type: u8, custom_id: String, values: Option<Vec<String>> },
@@ -1519,7 +1520,7 @@ impl RustCord {
                     self.compose.focus_composer = true;
                 }
             }
-            UiAction::OpenUrl(url) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            UiAction::OpenUrl(url) => super::leaving::open_link(&self.ctx, &url),
             UiAction::PollVote { channel, msg, answers } => self.vote_poll(channel, msg, answers),
             UiAction::AutoMod { guild, clear_raid: true } => {
                 self.api("automod_clear_raid", reqwest::Method::POST, format!("/guilds/{guild}/auto-moderation/clear-mention-raid"), None);
@@ -4232,7 +4233,7 @@ impl RustCord {
                         }
                         let r = ui.link(rt).on_hover_text(url);
                         if super::leaving::link_clicked(&r, url) {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                            super::leaving::open_link(ui.ctx(), url);
                         }
                     }
                     Inline::User(id) => {

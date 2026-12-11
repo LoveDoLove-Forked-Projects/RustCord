@@ -1,5 +1,6 @@
 //! Server bar (folders, badges), channel list, Home (Friends + DMs) and the user panel.
 
+use super::guild_menu::{draw_menu, item, mute_until_label, Row, MUTE_TIMES};
 use super::{acronym, paint_avatar, paint_status_dot};
 use crate::app::{ConnState, RailDrag, RustCord};
 use crate::store::{ChannelRow, Store};
@@ -9,6 +10,11 @@ use eframe::egui::{
     self, pos2, scroll_area::ScrollBarVisibility, vec2, Align2, CentralPanel, Color32, FontId, Frame, Label, Margin,
     Rect, Response, ScrollArea, Sense, Stroke, TopBottomPanel, Ui,
 };
+
+/// DM menu actions past the plain rows: Unmute, and Mute for each of
+/// [`MUTE_TIMES`] (from `DM_MUTE_FOR` on).
+const DM_UNMUTE: u8 = 13;
+const DM_MUTE_FOR: u8 = 20;
 
 impl RustCord {
     /// Rencord's TypingIndicator: who's typing in `channel` ("Name is
@@ -2177,6 +2183,10 @@ impl RustCord {
             let selected = self.current_channel == Some(id) && !self.friends_open;
             let unread = self.store.is_unread(id);
             let mentions = self.store.mentions(id);
+            // Discord dims a muted DM, and a 1:1 DM with someone you ignored or
+            // blocked, while it isn't open or hovered.
+            let rel = recipient.and_then(|u| self.store.relationships.get(&u.id));
+            let quiet = self.store.channel_muted(id) || rel.is_some_and(|r| r.kind == 2 || r.user_ignored);
 
             // Sub line: game / custom status, or member count for groups.
             let sub: Option<super::SubLine> = match recipient {
@@ -2216,7 +2226,15 @@ impl RustCord {
             }
             // Discord: 16 px medium at 52 px (12 past the avatar), white when
             // hovered, selected or unread.
-            let fg = if selected || unread || resp.hovered() { t.header_primary } else { t.text_muted };
+            let dim = quiet && !selected && !resp.hovered();
+            let unread = unread && !dim;
+            let fg = if selected || unread || resp.hovered() {
+                t.header_primary
+            } else if dim {
+                t.interactive_muted
+            } else {
+                t.text_muted
+            };
             // Discord's "👋 Wave" on a new DM with a friend: a small secondary
             // button 5 px from the row's end, in place of the ✕.
             let wave = mentions == 0 && self.dm_row_wave(c);
@@ -2343,6 +2361,7 @@ impl RustCord {
         self.server_menu = None;
         self.guild_menu = None;
         self.channel_menu = None;
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
         self.dm_menu = Some((channel, at, self.ctx.cumulative_pass_nr()));
     }
 
@@ -2368,6 +2387,9 @@ impl RustCord {
         if let Some(Err(e)) = self.api_take("dm-pin") {
             self.toast(crate::i18n::trf("Couldn't save the pin: {error}", &[("error", &e)]), true);
         }
+        if let Some(Err(e)) = self.api_take("dm-mute") {
+            self.toast(crate::i18n::trf("Couldn't save that setting: {e}", &[("e", &e)]), true);
+        }
         let Some((id, at, opened)) = self.dm_menu else { return };
         let Some(chan) = self.store.channels.get(&id) else {
             self.dm_menu = None;
@@ -2385,62 +2407,78 @@ impl RustCord {
         let rel = person.as_ref().and_then(|u| self.store.relationships.get(&u.id));
         let (friend, blocked, ignored) = (rel.is_some_and(|r| r.kind == 1), rel.is_some_and(|r| r.kind == 2), rel.is_some_and(|r| r.user_ignored));
         let bot = person.as_ref().is_some_and(|u| u.bot);
+        // Discord's mute item: "Mute @name" (a group: "Mute Conversation") with
+        // its lengths, or "Unmute …" with when the mute ends.
+        let muted = self.store.channel_muted(id);
+        let mute_row = {
+            let at_name = format!("@{}", self.store.label(chan));
+            let label = match (is_group, muted) {
+                (true, false) => crate::i18n::tr("Mute Conversation").to_string(),
+                (true, true) => crate::i18n::tr("Unmute Conversation").to_string(),
+                (false, false) => crate::i18n::trf("Mute {name}", &[("name", &at_name)]),
+                (false, true) => crate::i18n::trf("Unmute {name}", &[("name", &at_name)]),
+            };
+            if muted {
+                let sub = self.store.channel_mute_until.get(&id).and_then(|end| mute_until_label(end));
+                Row::Item { glyph: None, label, sub, act: DM_UNMUTE, danger: false, enabled: true }
+            } else {
+                let times = MUTE_TIMES.iter().enumerate().map(|(i, (_, l))| item(None, crate::i18n::tr(l), DM_MUTE_FOR + i as u8)).collect();
+                Row::Sub { glyph: None, label, sub: None, rows: times }
+            }
+        };
+        // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin, the
+        // person's / group's rows, mute, and the ID row with its icon on the left.
+        let row = |glyph: Option<&'static str>, label: &str, danger: bool, enabled: bool, act: u8| Row::Item { glyph, label: crate::i18n::tr(label).into(), sub: None, act, danger, enabled };
+        let mut rows: Vec<Row<u8>> = Vec::new();
+        // Discord: "Mark As Read" while unread, else "Mark Unread" (its newest
+        // message becomes the first unread one).
+        if unread {
+            rows.push(row(None, "Mark As Read", false, true, 0));
+        } else {
+            rows.push(row(None, "Mark Unread", false, last_msg.is_some(), 6));
+        }
+        rows.push(Row::Sep);
+        rows.push(row(Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, false, true, 1));
+        rows.push(Row::Sep);
+        if person.is_some() {
+            rows.push(row(None, "Profile", false, true, 2));
+        }
+        rows.push(row(None, "Call", false, true, 3));
+        if person.is_some() {
+            rows.push(row(None, "Add Note", false, true, 9));
+        }
+        if let Some(label) = nickname_row {
+            rows.push(row(None, label, false, true, 7));
+        }
+        if is_group {
+            if can_invite {
+                rows.push(row(None, "Invite to Group DM", false, true, 8));
+            }
+            rows.push(Row::Sep);
+            rows.push(mute_row);
+            rows.push(Row::Sep);
+            rows.push(row(None, "Leave Group", true, true, 4));
+        } else {
+            rows.push(row(None, "Close DM", false, true, 4));
+            // Discord's Remove Friend, Ignore and Block.
+            rows.push(Row::Sep);
+            if friend {
+                rows.push(row(None, "Remove Friend", false, true, 10));
+            }
+            if !bot && !blocked {
+                rows.push(row(None, if ignored { "Unignore" } else { "Ignore" }, false, true, 11));
+            }
+            rows.push(row(None, if blocked { "Unblock" } else { "Block" }, true, true, 12));
+            rows.push(Row::Sep);
+            rows.push(mute_row);
+        }
+        rows.push(Row::Sep);
+        rows.push(row(Some(icon::ID), "Copy Channel ID", false, true, 5));
         let mut pick: Option<u8> = None;
-        let area = egui::Area::new(egui::Id::new("dm_menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
-            // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin,
-            // the person's / group's rows, and the ID row with its icon on the left.
-            super::ctx_menu_frame(&t).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.set_width(180.0);
-                let mut row = |ui: &mut Ui, glyph: Option<&str>, label: &str, danger: bool, enabled: bool, n: u8| {
-                    if super::ctx_row(ui, &t, glyph, label, None, danger, enabled).clicked() {
-                        pick = Some(n);
-                    }
-                };
-                // Discord: "Mark As Read" while unread, else "Mark Unread" (its
-                // newest message becomes the first unread one).
-                if unread {
-                    row(ui, None, "Mark As Read", false, true, 0);
-                } else {
-                    row(ui, None, "Mark Unread", false, last_msg.is_some(), 6);
-                }
-                super::ctx_separator(ui, &t);
-                row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, false, true, 1);
-                super::ctx_separator(ui, &t);
-                if person.is_some() {
-                    row(ui, None, "Profile", false, true, 2);
-                }
-                row(ui, None, "Call", false, true, 3);
-                if person.is_some() {
-                    row(ui, None, "Add Note", false, true, 9);
-                }
-                if let Some(label) = nickname_row {
-                    row(ui, None, label, false, true, 7);
-                }
-                if is_group {
-                    if can_invite {
-                        row(ui, None, "Invite to Group DM", false, true, 8);
-                    }
-                    super::ctx_separator(ui, &t);
-                    row(ui, None, "Leave Group", true, true, 4);
-                } else {
-                    row(ui, None, "Close DM", false, true, 4);
-                    // Discord's Remove Friend, Ignore and Block.
-                    super::ctx_separator(ui, &t);
-                    if friend {
-                        row(ui, None, "Remove Friend", false, true, 10);
-                    }
-                    if !bot && !blocked {
-                        row(ui, None, if ignored { "Unignore" } else { "Ignore" }, false, true, 11);
-                    }
-                    row(ui, None, if blocked { "Unblock" } else { "Block" }, true, true, 12);
-                }
-                super::ctx_separator(ui, &t);
-                row(ui, Some(icon::ID), "Copy Channel ID", false, true, 5);
-            });
-        });
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("dm_menu"), at, &rows, 0, &mut pick, &mut rects);
         let now = ctx.cumulative_pass_nr();
-        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
         if pick.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dm_menu = None;
         }
@@ -2505,6 +2543,10 @@ impl RustCord {
             Some(5) => {
                 ctx.copy_text(id.to_string());
                 self.toast(crate::i18n::tr("Channel ID copied."), false);
+            }
+            Some(DM_UNMUTE) => self.mute_channel(id, None),
+            Some(n) if (DM_MUTE_FOR..DM_MUTE_FOR + MUTE_TIMES.len() as u8).contains(&n) => {
+                self.mute_channel(id, Some(MUTE_TIMES[(n - DM_MUTE_FOR) as usize].0));
             }
             _ => {}
         }

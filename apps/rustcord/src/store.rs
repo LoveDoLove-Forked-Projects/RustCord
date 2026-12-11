@@ -1333,16 +1333,20 @@ impl Store {
     }
 
     /// Does `m` ping you, as Discord counts it (the red badge, "Only
-    /// @mentions"): every DM message, a direct @mention, and @everyone / @here
-    /// or one of your roles unless the server's "Suppress …" setting is on.
+    /// @mentions"): every message in a DM you haven't muted, a direct @mention,
+    /// and @everyone / @here or one of your roles unless the server's
+    /// "Suppress …" setting is on.
     pub fn pings_me(&self, m: &Message) -> bool {
         let Some(me) = self.me_id() else { return false };
         if m.author.id == me {
             return false;
         }
-        let Some(g) = m.guild_id else { return true };
+        let direct = m.mentions.iter().any(|u| u.id == me);
+        // A DM or group DM: every message, unless it's muted (then only real
+        // mentions), as in Discord's read states.
+        let Some(g) = m.guild_id else { return direct || m.mention_everyone || !self.channel_muted(m.channel_id) };
         let n = self.guild_notify.get(&g);
-        m.mentions.iter().any(|u| u.id == me)
+        direct
             || (m.mention_everyone && !n.is_some_and(|n| n.suppress_everyone))
             || (!n.is_some_and(|n| n.suppress_roles) && self.my_roles.get(&g).is_some_and(|r| m.mention_roles.iter().any(|id| r.contains(id))))
     }
@@ -2613,9 +2617,12 @@ mod tests {
         assert!(store.channel_muted(Id(10)) && !store.should_alert(&msg("10", false, true)));
         store.apply_guild_settings(&json!({ "guild_id": "500", "channel_overrides": [{ "channel_id": "30", "muted": true, "mute_config": { "end_time": "2000-01-01T00:00:00+00:00" } }] }));
         assert!(!store.channel_muted(Id(10)));
-        // A DM muted in Discord's private settings doesn't alert.
+        // A DM pings you with every message until it is muted in Discord's
+        // private settings; then only a real mention counts, and nothing alerts.
+        assert!(store.pings_me(&msg("40", false, false)));
         store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [{ "channel_id": "40", "muted": true }] }));
         assert!(!store.should_alert(&msg("40", false, false)));
+        assert!(!store.pings_me(&msg("40", false, false)) && store.pings_me(&msg("40", false, true)));
     }
 
     /// A muted server shows no unread dot, yet its unread channels can be marked read.

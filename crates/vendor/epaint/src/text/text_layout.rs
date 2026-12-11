@@ -221,6 +221,13 @@ fn layout_section(
             paragraph.cursor_x += advance_width;
             last_glyph_id = None;
         } else {
+            if next_is_combining_mark(section_text, byte + chr.len_utf8()) && !is_combining_mark(chr) && !chr.is_control() {
+                if let Some(end) = layout_combining_cluster(font, section_text, byte, paragraph, line_height, section_index, pixels_per_point) {
+                    shaped_end = end;
+                    last_glyph_id = None;
+                    continue;
+                }
+            }
             let (font_impl, glyph_info) = font.font_impl_and_glyph_info(chr);
             if let Some(font_impl) = font_impl {
                 if let Some(last_glyph_id) = last_glyph_id {
@@ -298,6 +305,23 @@ fn is_brahmic(c: char) -> bool {
     matches!(c, '\u{900}'..='\u{DFF}' | '\u{E00}'..='\u{FFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
 }
 
+/// RustCord: a combining mark drawn on the character before it (accents,
+/// stacked "Zalgo" marks, Hebrew points...): bidi class NSM, without the
+/// variation selectors, which belong to emoji sequences. Nothing before
+/// U+0300 is one, so most text pays a single compare.
+fn is_combining_mark(c: char) -> bool {
+    c >= '\u{300}'
+        && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM
+        && !matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// RustCord: whether `text[after..]` starts with a combining mark. A
+/// character from U+0300 on starts with a byte from 0xCC on in UTF-8, so
+/// other text is ruled out by one byte compare, without decoding.
+fn next_is_combining_mark(text: &str, after: usize) -> bool {
+    text.as_bytes().get(after).is_some_and(|&b| b >= 0xCC) && text[after..].chars().next().is_some_and(is_combining_mark)
+}
+
 /// RustCord: lays out a run of joining letters from `start` as a whole
 /// (laid out a character at a time they would all take their standalone
 /// forms): shaped (see `FontImpl::shape_run`), one glyph per character in the
@@ -325,7 +349,54 @@ fn layout_shaped_run(
         .find(|&(_, c)| !(continues_shaped_run(c) && font_impl.covers(c)))
         .map_or(text.len(), |(i, _)| start + i);
     let clusters = font_impl.shape_run(&text[start..end])?;
+    push_shaped_clusters(font, font_impl, text, start..end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
+    Some(end)
+}
 
+/// RustCord: lays out a character and the combining marks after it as one
+/// shaped cluster, so the font's mark positioning puts the marks on the
+/// letter and stacks them on each other (laid out a character at a time they
+/// would all land in the same spot). Like a browser, it takes the whole
+/// cluster from the first font that draws every character of it. Returns
+/// where the cluster ends, or `None` when no one font draws all of it.
+fn layout_combining_cluster(
+    font: &Font,
+    text: &str,
+    start: usize,
+    paragraph: &mut Paragraph,
+    line_height: f32,
+    section_index: u32,
+    pixels_per_point: f32,
+) -> Option<usize> {
+    let base = text[start..].chars().next()?;
+    let after_base = start + base.len_utf8();
+    let end = text[after_base..]
+        .char_indices()
+        .find(|&(_, c)| !is_combining_mark(c))
+        .map_or(text.len(), |(i, _)| after_base + i);
+    let font_impl = font.font_impl_for_all(&text[start..end])?;
+    let clusters = font_impl.shape_run(&text[start..end])?;
+    let ltr = !(base >= '\u{590}' && matches!(unicode_bidi::bidi_class(base), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL));
+    push_shaped_clusters(font, font_impl, text, start..end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
+    Some(end)
+}
+
+/// RustCord: puts shaped clusters of `text[range]` in the paragraph (see
+/// [`layout_shaped_run`]).
+#[allow(clippy::too_many_arguments)]
+fn push_shaped_clusters(
+    font: &Font,
+    font_impl: &crate::text::font::FontImpl,
+    text: &str,
+    range: std::ops::Range<usize>,
+    clusters: Vec<crate::text::font::ShapedCluster>,
+    ltr: bool,
+    paragraph: &mut Paragraph,
+    line_height: f32,
+    section_index: u32,
+    pixels_per_point: f32,
+) {
+    let (start, end) = (range.start, range.end);
     let mut byte = start;
     for cluster in clusters {
         let cluster_end = (byte + cluster.byte_len).min(end);
@@ -355,7 +426,6 @@ fn layout_shaped_run(
         paragraph.cursor_x += cluster.advance_width;
         byte = cluster_end;
     }
-    Some(end)
 }
 
 /// RustCord: the Unicode bidirectional algorithm over a paragraph that has

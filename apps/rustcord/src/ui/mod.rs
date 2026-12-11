@@ -1226,10 +1226,21 @@ fn text_emoji_layout(f: &egui::text::Fonts, chars: &[char], font: &FontId, mut s
             };
             after_emoji = false;
             i += 1;
+            // A letter's combining marks go with it, so "…" never cuts between them.
+            while chars.get(i).is_some_and(|&c| is_combining_diacritic(c)) {
+                x += f.glyph_width(font, chars[i]);
+                i += 1;
+            }
         }
         step(i, x);
     }
     x
+}
+
+/// The combining diacritical mark blocks (accents, stacked "Zalgo" marks),
+/// which the text layout draws on the letter before them.
+fn is_combining_diacritic(c: char) -> bool {
+    c >= '\u{300}' && matches!(c, '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
 }
 
 /// Width of `text` as `paint_text_emoji` draws it on one line.
@@ -1239,7 +1250,8 @@ pub fn text_emoji_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
 }
 
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`
-/// (Discord's `text-overflow: ellipsis`). Emoji are never split.
+/// (Discord's `text-overflow: ellipsis`). Emoji and a letter's combining
+/// marks are never split.
 pub fn elide_text_emoji<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32) -> std::borrow::Cow<'a, str> {
     let chars: Vec<char> = text.chars().collect();
     // (end index in `chars`, width up to there)

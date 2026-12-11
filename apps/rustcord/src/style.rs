@@ -2198,4 +2198,71 @@ mod tests {
         assert!(same(picture(hebrew, ')'), picture("a(", '(')));
         assert!(same(picture("a (b) \u{5e9}", '('), picture("a(", '(')));
     }
+
+    /// A letter's combining marks, stacked "Zalgo" marks too, are shaped
+    /// with it into one picture while each character keeps a glyph of its
+    /// own (for the cursor and copying), and an extreme stack neither
+    /// panics nor overflows the font atlas (PR #245).
+    #[test]
+    fn combining_marks_are_shaped() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: super::medium(16.0), ..Default::default() };
+        let layout = |text: &str| ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+
+        // "o" with a ring and a dot above: gg sans draws both marks itself.
+        let accented = "o\u{30a}\u{307}";
+        let galley = layout(accented);
+        let glyphs = &galley.rows[0].glyphs;
+        assert_eq!(galley.rows[0].text(), accented);
+        assert_eq!(glyphs.len(), 3, "a glyph per character");
+        assert_eq!(glyphs.iter().filter(|g| !g.uv_rect.is_nothing()).count(), 1, "one picture");
+        let bare = layout("o");
+        assert!((galley.rows[0].rect.width() - bare.rows[0].rect.width()).abs() < 0.5, "the marks take no room");
+        assert!(glyphs[0].uv_rect.size.y > bare.rows[0].glyphs[0].uv_rect.size.y, "the marks sit above the letter");
+
+        let extreme: String = std::iter::once('a').chain(std::iter::repeat_n('\u{307}', 80)).collect();
+        assert_eq!(layout(&extreme).rows[0].glyphs.len(), 81);
+
+        // A whole Zalgo name: every character keeps its glyph whatever the fonts.
+        let zalgo = "P\u{314}\u{34b}\u{334}u\u{314}\u{365}\u{31a}r\u{305}\u{304}\u{35e}g\u{35b}\u{363}\u{314}a\u{36d}\u{346}\u{335}t\u{36d}\u{304}\u{352}o\u{30a}\u{307}rio";
+        let galley = layout(zalgo);
+        let row = &galley.rows[0];
+        assert_eq!(row.text(), zalgo);
+        assert_eq!(row.glyphs.len(), zalgo.chars().count());
+        // "Purgatorio": a picture per letter, its marks included, where one
+        // font draws every mark of a letter. Segoe UI does on Windows. On
+        // Linux it depends on the fonts installed: DejaVu Sans lacks some of
+        // these rarer marks, and a letter with one keeps its marks as
+        // pictures of their own, as it did before.
+        if cfg!(windows) {
+            assert_eq!(row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()).count(), 10);
+            let plain = layout("Purgatorio").rows[0].rect.width();
+            assert!((row.rect.width() - plain).abs() < 15.0, "{} wide, {plain} without the marks", row.rect.width());
+        }
+    }
+
+    /// The layout looks for combining marks only from U+0300 on (a byte
+    /// from 0xCC on in UTF-8; the first mark is U+0300), so other text pays
+    /// a compare per character: everything before it is laid out a
+    /// character at a time as before, and U+0300 joins its letter.
+    #[test]
+    fn combining_mark_fast_path() {
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let mut utf8 = [0; 4];
+            assert_eq!(c.encode_utf8(&mut utf8).as_bytes()[0] >= 0xCC, c >= '\u{300}', "{c:?}");
+        }
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: super::medium(16.0), ..Default::default() };
+        let layout = |text: &str| ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+        for c in ('\u{21}'..'\u{300}').filter(|c| !c.is_control()) {
+            let alone = layout(&c.to_string()).rows[0].glyphs[0].advance_width;
+            let after_a = layout(&format!("a{c}")).rows[0].glyphs[1].advance_width;
+            assert!((after_a - alone).abs() < 0.01, "{c:?}: {after_a} after a letter, {alone} alone");
+        }
+        assert_eq!(layout("a\u{300}").rows[0].glyphs[1].advance_width, 0.0);
+    }
 }

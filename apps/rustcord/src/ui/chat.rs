@@ -261,6 +261,46 @@ fn composer_emoji_spans(text: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
+/// The selection on the message box's right-to-left rows. egui highlights a
+/// row's selection from the first selected character's x to the last one's,
+/// which is backwards (so nothing) where the row runs right to left; this
+/// fills the span those characters cover instead. Rows egui already
+/// highlighted, and rows selected from end to end, are left to egui.
+fn paint_rtl_selection(ui: &Ui, slot: egui::layers::ShapeIdx, out: &egui::text_edit::TextEditOutput) {
+    let Some(range) = out.state.cursor.char_range() else { return };
+    let (first, last) = (range.primary.index.min(range.secondary.index), range.primary.index.max(range.secondary.index));
+    if first == last {
+        return;
+    }
+    let fill = ui.visuals().selection.bg_fill;
+    let clip = out.response.rect.intersect(ui.clip_rect());
+    let mut shapes = Vec::new();
+    let mut row_start = 0;
+    for row in &out.galley.rows {
+        let row_end = row_start + row.glyphs.len();
+        let whole_row = first < row_start && last > row_end;
+        if !whole_row && first < row_end && last > row_start && row.glyphs.iter().any(|g| g.is_rtl()) {
+            let a = first.saturating_sub(row_start);
+            let b = (last - row_start).min(row.glyphs.len());
+            if a < b && row.x_offset(a) >= row.x_offset(b) {
+                let (x0, x1) = row.glyphs[a..b].iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), g| (x0.min(g.pos.x), x1.max(g.pos.x + g.advance_width)));
+                let rect = Rect::from_min_max(
+                    pos2(out.galley_pos.x + x0, out.galley_pos.y + row.rect.min.y),
+                    pos2(out.galley_pos.x + x1, out.galley_pos.y + row.rect.max.y),
+                )
+                .intersect(clip);
+                if rect.is_positive() {
+                    shapes.push(Shape::rect_filled(rect, 0.0, fill));
+                }
+            }
+        }
+        row_start = row_end + usize::from(row.ends_with_newline);
+    }
+    if !shapes.is_empty() {
+        ui.painter().set(slot, Shape::Vec(shapes));
+    }
+}
+
 /// Message-box layout: normal text, and for each emoji an invisible run one
 /// picture wide (the picture is painted on top by [`paint_composer_emoji`]).
 fn composer_layout(ui: &Ui, text: &str, font: FontId, color: Color32, wrap: f32) -> egui::text::LayoutJob {
@@ -4359,6 +4399,8 @@ impl RustCord {
                         self.compose.blurred = None;
                         ui.memory_mut(|m| m.request_focus(id));
                     }
+                    // Behind the text: the selection on right-to-left rows (below).
+                    let rtl_selection = ui.painter().add(Shape::Noop);
                     let mut out = TextEdit::multiline(&mut draft)
                         .id(id)
                         .frame(false)
@@ -4373,6 +4415,7 @@ impl RustCord {
                         out.state.cursor.set_char_range(Some(range));
                         out.state.clone().store(ui.ctx(), id);
                     }
+                    paint_rtl_selection(ui, rtl_selection, &out);
                     // The caret never rests inside an emoji: an arrow key steps
                     // over it, a click lands on its nearer side.
                     if let Some(r) = out.state.cursor.char_range() {

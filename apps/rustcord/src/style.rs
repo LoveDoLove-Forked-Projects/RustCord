@@ -2175,4 +2175,27 @@ mod tests {
             assert!((left(c) - chrome).abs() < 2.5, "{c:?} at {} (Chrome {chrome})", left(c));
         }
     }
+
+    /// Brackets inside right-to-left text are drawn mirrored, as in a browser:
+    /// there "(" shows the ")" picture. In left-to-right text they stay as typed.
+    #[test]
+    fn brackets_in_right_to_left_text_are_mirrored() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: FontId::proportional(16.0), ..Default::default() };
+        // Where a character's picture is in the font atlas, give or take the
+        // texel or two it moves by to sit between pixels.
+        let picture = |text: &str, c: char| {
+            let galley = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+            let uv = galley.rows[0].glyphs.iter().find(|g| g.chr == c).unwrap().uv_rect;
+            (uv.min[1], uv.max[1], uv.min[0])
+        };
+        let same = |a: (u16, u16, u16), b: (u16, u16, u16)| a.0 == b.0 && a.1 == b.1 && a.2.abs_diff(b.2) <= 2;
+        // Hebrew on both sides makes the pair right-to-left.
+        let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (\u{5e2}\u{5d5}\u{5dc}\u{5dd})";
+        assert!(same(picture(hebrew, '('), picture("a)", ')')));
+        assert!(same(picture(hebrew, ')'), picture("a(", '(')));
+        assert!(same(picture("a (b) \u{5e9}", '('), picture("a(", '(')));
+    }
 }

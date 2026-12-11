@@ -50,7 +50,7 @@ fn plain_theme(dark: bool) -> &'static crate::style::Theme {
 
 /// Discord's --background-surface-highest, one step above the theme's
 /// floating surface (status bubbles sit on it).
-fn surface_highest(t: &crate::style::Theme) -> Color32 {
+pub(super) fn surface_highest(t: &crate::style::Theme) -> Color32 {
     if t.light {
         return Color32::WHITE;
     }

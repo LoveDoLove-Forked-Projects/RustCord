@@ -1870,6 +1870,8 @@ impl RustCord {
         // How far older messages added above moved what you were reading:
         // put straight back into the scroll position (see below).
         let mut keep_place = 0.0f32;
+        // Messages below the view, for Jump To Present (see below).
+        let mut below = 0usize;
         let scroll = message_scroll_area(ch, !restore_ready && !jump_pending)
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(list_style.clone());
@@ -1996,6 +1998,9 @@ impl RustCord {
                                 && is_regular(p)
                         });
                     let y = ui.cursor().top() - origin;
+                    if y >= viewport.bottom() && gone_look.is_none() {
+                        below += 1;
+                    }
                     if let Some((_, was)) = anchor.filter(|(id, _)| *id == m.id) {
                         shift = y - was;
                     }
@@ -2105,9 +2110,10 @@ impl RustCord {
                 let at_bottom = viewport.bottom() >= ui.cursor().top() - origin - 2.0;
                 // For auto_ack: scrolled up, the channel isn't read yet (as in Discord).
                 ui.data_mut(|d| d.insert_temp(egui::Id::new(("chat_at_bottom", ch.0)), at_bottom));
-                // A message you just sent: down to it, wherever you'd scrolled (Discord
-                // does). For a second, since rows that were far out of view grow to
-                // their real height once they're laid out, after the first jump.
+                // A message you just sent (or Jump To Present): down to it, wherever
+                // you'd scrolled (Discord does). For a second, since rows that were far
+                // out of view grow to their real height once they're laid out, after
+                // the first jump.
                 let sent = egui::Id::new(("sent_to_bottom", ch.0));
                 if let Some(until) = ui.data(|d| d.get_temp::<f64>(sent)) {
                     if ui.input(|i| i.time) > until {
@@ -2210,6 +2216,62 @@ impl RustCord {
                 self.new_messages_bar(ui, list_rect, ch, since.timestamp_ms(), count, more, actions);
             }
         }
+        // Discord keeps a window of messages loaded and lets go of the newest
+        // once you've scrolled up past two 50-message pages; from then on it
+        // offers the way back down. (Not while already on the way.)
+        let going_down = ui.data(|d| d.get_temp::<f64>(egui::Id::new(("sent_to_bottom", ch.0)))).is_some();
+        if below > 100 && !going_down {
+            self.jump_to_present_bar(ui, list_rect, ch);
+        }
+    }
+
+    /// Discord's "You're Viewing Older Messages" bar floating over the bottom
+    /// of the chat; it (and its "Jump To Present" button) goes back down to
+    /// the newest messages.
+    fn jump_to_present_bar(&self, ui: &Ui, area: Rect, ch: Id) {
+        let t = &self.theme;
+        let label = ui.painter().layout_no_wrap(crate::i18n::tr("Jump To Present").into(), crate::style::medium(14.0), Color32::WHITE);
+        // A primary "sm" button: 32 tall, 12 px in from its 1 px border, 60 wide at least.
+        let button = vec2((label.size().x + 26.0).max(60.0).round(), 32.0);
+        // 1 px border, 12 px padding, 8 above and below; the text has 4 px
+        // before it and 12 after (cut short with … when the chat is narrow).
+        // At least 284 wide.
+        let around = 1.0 + 12.0 + 4.0 + 12.0 + button.x + 12.0 + 1.0;
+        let most = (area.width() - 16.0).max(around);
+        let mut job = egui::text::LayoutJob::single_section(
+            crate::i18n::tr("You're Viewing Older Messages").into(),
+            egui::TextFormat { font_id: crate::style::medium(14.0), color: t.text_normal, ..Default::default() },
+        );
+        job.wrap = egui::text::TextWrapping { max_width: most - around, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let text = ui.fonts(|f| f.layout_job(job));
+        let size = vec2((around + text.size().x).max(284.0).min(most).round(), 1.0 + 8.0 + button.y + 8.0 + 1.0);
+        // 28 px above the chat's bottom, plus an 8 px margin (7 while pressed).
+        let bottom = area.bottom() - 36.0;
+        let rect = Rect::from_min_size(pos2((area.center().x - size.x / 2.0).round(), bottom - size.y), size);
+        egui::Area::new(egui::Id::new(("jump_to_present", ch.0))).order(Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+            let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            let r = r.translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
+            let b = Rect::from_min_size(pos2(r.right() - 13.0 - button.x, r.top() + 9.0), button);
+            let p = ui.painter();
+            // --shadow-medium, --radius-lg corners, --border-normal.
+            p.add(egui::epaint::Shadow { offset: vec2(0.0, 4.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(41) }.as_shape(r, 16.0));
+            p.rect(r, 16.0, super::profile::surface_highest(t), Stroke::new(1.0_f32, super::modal_border(t)));
+            let [rest, hover, pressed] = t.accent_fills();
+            let fill = if resp.is_pointer_button_down_on() {
+                pressed
+            } else if ui.rect_contains_pointer(b) {
+                hover
+            } else {
+                rest
+            };
+            p.rect_filled(b, 8.0, fill);
+            p.galley(b.center() - label.size() / 2.0, label, Color32::WHITE);
+            p.galley(pos2(r.left() + 17.0, r.center().y - text.size().y / 2.0), text, t.text_normal);
+            if resp.clicked() {
+                self.scroll_to_present(ch);
+            }
+        });
     }
 
     /// Discord's day divider: a hairline 24 px under the last message with the

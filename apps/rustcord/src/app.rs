@@ -3338,16 +3338,23 @@ impl RustCord {
 
     // ---- sending ------------------------------------------------------------
 
+    /// Takes a chat down to its newest message, wherever it was scrolled
+    /// (see `message_list`), and it doesn't come back up there later: after
+    /// sending, and Discord's Jump To Present.
+    pub fn scroll_to_present(&self, channel: Id) {
+        let until = self.ctx.input(|i| i.time) + 1.0;
+        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("sent_to_bottom", channel.0)), until));
+        self.scroll_marks.borrow_mut().remove(&channel);
+        self.ctx.request_repaint();
+    }
+
     pub fn send_message(&mut self, channel: Id, content: String) {
         let Some(me) = self.store.me.clone() else { return };
         // Talking in a channel catches you up (no more bar or NEW line).
         if self.new_since.is_some_and(|n| n.channel == channel) {
             self.new_since = None;
         }
-        // The chat goes down to it (see `message_list`), and doesn't come back up here later.
-        let until = self.ctx.input(|i| i.time) + 1.0;
-        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("sent_to_bottom", channel.0)), until));
-        self.scroll_marks.borrow_mut().remove(&channel);
+        self.scroll_to_present(channel);
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFF;
         let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);

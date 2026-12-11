@@ -241,6 +241,10 @@ pub struct VoicePrefs {
     pub listen_to_mic: bool,
     /// Input sensitivity: the level (dBFS, -70 to 0) above which your microphone is sent.
     pub input_sensitivity: f32,
+    /// "Automatically determine input sensitivity" as chosen; `None` (never chosen) is on
+    /// only while `input_sensitivity` is still the default, so a level set by hand before
+    /// this setting existed is kept. See [`VoicePrefs::auto_sensitivity`].
+    pub automatic_sensitivity: Option<bool>,
     /// Chimes on mute, deafen, join and leave (Discord's "Sounds").
     pub sounds: bool,
     /// "User Volume" per person (0–200 %), like Discord's right-click slider.
@@ -322,6 +326,7 @@ impl Default for VoicePrefs {
             echo_cancellation: true,
             listen_to_mic: false,
             input_sensitivity: voice::SPEAKING_THRESHOLD_DB,
+            automatic_sensitivity: None,
             sounds: true,
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
@@ -402,6 +407,33 @@ impl VoicePrefs {
         self.push_to_talk && self.toggle_key(which).is_some_and(|(key, _)| key == self.ptt_key)
     }
 
+    /// Automatic input sensitivity is chosen (on out of the box, as in Discord's
+    /// app). It only works with noise suppression on, whose speech detection it uses.
+    pub fn auto_sensitivity(&self) -> bool {
+        self.automatic_sensitivity.unwrap_or(self.input_sensitivity == voice::SPEAKING_THRESHOLD_DB)
+    }
+
+    /// Automatic input sensitivity is what decides now (chosen, and noise suppression on).
+    pub fn auto_sensitivity_on(&self) -> bool {
+        self.voice_isolation && self.auto_sensitivity()
+    }
+
+    /// The level marked on the microphone meters: the input sensitivity, or nothing
+    /// (-100) while automatic sensitivity decides.
+    pub fn meter_mark(&self) -> f32 {
+        if self.auto_sensitivity_on() {
+            -100.0
+        } else {
+            self.input_sensitivity
+        }
+    }
+
+    /// The input sensitivity set by hand (which turns the automatic one off, as in Discord).
+    pub fn set_input_sensitivity(&mut self, db: f32) {
+        self.input_sensitivity = db;
+        self.automatic_sensitivity = Some(false);
+    }
+
     fn audio(&self) -> voice::AudioSettings {
         voice::AudioSettings {
             input_device: self.input_device.clone(),
@@ -413,6 +445,7 @@ impl VoicePrefs {
             automatic_gain_control: if self.custom_profile { self.automatic_gain_control } else { self.voice_isolation },
             listen_to_mic: self.listen_to_mic,
             input_sensitivity_db: self.input_sensitivity,
+            automatic_sensitivity: self.auto_sensitivity(),
         }
     }
 }
@@ -1107,7 +1140,7 @@ impl RustCord {
                         }
                         toggle_test = r.clicked();
                         let meter = self.voice_ui.test_meter(ui.input(|i| i.stable_dt));
-                        crate::ui::mic_meter(ui, meter, self.voice_ui.prefs.input_sensitivity, ui.available_width());
+                        crate::ui::mic_meter(ui, meter, self.voice_ui.prefs.meter_mark(), ui.available_width());
                     });
                     if let Some(e) = self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
                         ui.label(RichText::new(crate::i18n::tr(e)).size(12.0).color(t.danger));
@@ -1950,5 +1983,20 @@ mod tests {
         // A chosen device is named as it is.
         ui.prefs.input_device = Some("mic".into());
         assert_eq!(ui.device_subtitle(true), "Микрофон (HK2)");
+    }
+
+    #[test]
+    fn automatic_sensitivity_keeps_a_level_set_by_hand() {
+        // Out of the box (or never moved): automatic, while noise suppression is on.
+        let p = VoicePrefs::default();
+        assert!(p.auto_sensitivity_on() && p.audio().automatic_sensitivity && p.meter_mark() == -100.0);
+        assert!(!VoicePrefs { voice_isolation: false, ..p.clone() }.auto_sensitivity_on());
+        // A level set before the switch existed stays in charge.
+        let moved: VoicePrefs = serde_json::from_str(r#"{"input_sensitivity": -40.0}"#).unwrap();
+        assert!(!moved.auto_sensitivity() && moved.meter_mark() == -40.0);
+        // Moving the slider turns it off, even back at the default level.
+        let mut p = p;
+        p.set_input_sensitivity(voice::SPEAKING_THRESHOLD_DB);
+        assert!(!p.auto_sensitivity() && p.automatic_sensitivity == Some(false));
     }
 }

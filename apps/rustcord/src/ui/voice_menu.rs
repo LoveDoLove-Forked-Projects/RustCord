@@ -376,6 +376,7 @@ impl RustCord {
         let custom = self.voice_ui.prefs.custom_profile;
         let listen = self.voice_ui.prefs.listen_to_mic;
         let sens = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0);
+        let (auto_sens, meter_mark) = (self.voice_ui.prefs.auto_sensitivity_on(), self.voice_ui.prefs.meter_mark());
         let mut in_vol = self.voice_ui.prefs.input_volume;
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
@@ -489,14 +490,17 @@ impl RustCord {
                                     acts.push(Act::InputVolume(in_vol, done));
                                 }
                                 if in_call {
-                                    level_row(ui, &t, level, sens);
+                                    level_row(ui, &t, level, meter_mark);
                                 }
-                                // Same scale as the meter above: -70 dB at the left, 0 at the right.
-                                let mut v = sens + 70.0;
-                                let (changed, done) =
-                                    slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
-                                if changed || done {
-                                    acts.push(Act::Sensitivity(v - 70.0, done));
+                                // Same scale as the meter above: -70 dB at the left, 0 at the
+                                // right. (Hidden while automatic sensitivity decides.)
+                                if !auto_sens {
+                                    let mut v = sens + 70.0;
+                                    let (changed, done) =
+                                        slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+                                    if changed || done {
+                                        acts.push(Act::Sensitivity(v - 70.0, done));
+                                    }
                                 }
                             }
                             if kind != VoiceMenuKind::Input {
@@ -798,7 +802,7 @@ impl RustCord {
                     }
                 }
                 Act::Sensitivity(db, done) => {
-                    self.voice_ui.prefs.input_sensitivity = db;
+                    self.voice_ui.prefs.set_input_sensitivity(db);
                     if done {
                         self.voice_ui.changed();
                     } else {

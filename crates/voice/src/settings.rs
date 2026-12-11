@@ -39,6 +39,11 @@ pub struct AudioSettings {
     /// Input sensitivity: the microphone level (dBFS, `-80.0..=0.0`) above which you are sent
     /// and shown as speaking. Quieter sound, such as headphone bleed, is dropped.
     pub input_sensitivity_db: f32,
+    /// Discord's "Automatically determine input sensitivity": while Voice Isolation runs,
+    /// RNNoise's own speech detection decides when you are sent, not
+    /// `input_sensitivity_db`. Without Voice Isolation it does nothing (so it never runs
+    /// RNNoise by itself).
+    pub automatic_sensitivity: bool,
 }
 impl Default for AudioSettings {
     fn default() -> Self {
@@ -52,12 +57,14 @@ impl Default for AudioSettings {
             automatic_gain_control: false,
             listen_to_mic: false,
             input_sensitivity_db: f32::from(crate::audio::SEND_THRESHOLD_DB),
+            automatic_sensitivity: false,
         }
     }
 }
 
 static SENSITIVITY: std::sync::atomic::AtomicI16 =
     std::sync::atomic::AtomicI16::new(crate::audio::SEND_THRESHOLD_DB);
+static AUTO_SENSITIVITY: AtomicBool = AtomicBool::new(false);
 static LISTEN: AtomicBool = AtomicBool::new(false);
 static DEVICES: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
 /// Bumped when a chosen device changes, so the worker only reopens on real changes.
@@ -96,6 +103,7 @@ pub fn set_audio_settings(settings: &AudioSettings) {
         crate::audio::SEND_THRESHOLD_DB
     };
     SENSITIVITY.store(sensitivity, Ordering::Release);
+    AUTO_SENSITIVITY.store(settings.automatic_sensitivity, Ordering::Release);
     let mut chosen = devices();
     let wanted = (settings.input_device.clone(), settings.output_device.clone());
     if *chosen != wanted {
@@ -117,7 +125,14 @@ pub fn audio_settings() -> AudioSettings {
         automatic_gain_control: GAIN_CONTROL.load(Ordering::Acquire),
         listen_to_mic: listen_to_mic(),
         input_sensitivity_db: f32::from(send_threshold_db()),
+        automatic_sensitivity: AUTO_SENSITIVITY.load(Ordering::Acquire),
     }
+}
+
+/// Automatic input sensitivity in effect: chosen, and Voice Isolation's RNNoise running
+/// to detect speech.
+pub(crate) fn automatic_sensitivity() -> bool {
+    AUTO_SENSITIVITY.load(Ordering::Acquire) && ISOLATION.load(Ordering::Acquire)
 }
 
 /// "Video Hardware Acceleration" (on unless turned off).
@@ -175,6 +190,11 @@ pub(crate) fn call_threshold_db() -> i16 {
     }
 }
 
+/// Push to Talk is the input mode (key held or not).
+pub(crate) fn push_to_talk_on() -> bool {
+    PUSH_TO_TALK.load(Ordering::Acquire) != 0
+}
+
 /// The send gate's and the speaking indicator's threshold, in dBFS.
 pub(crate) fn send_threshold_db() -> i16 {
     SENSITIVITY.load(Ordering::Acquire)
@@ -216,6 +236,9 @@ pub(crate) struct Processing {
     echo: Option<Box<crate::echo::Canceller>>,
     agc: Option<crate::agc::Agc>,
     denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    /// RNNoise's speech probability for the last frame (the larger of its two hops); 0
+    /// while Voice Isolation is off.
+    speech: f32,
 }
 impl Processing {
     /// 20 ms the speakers played: the echo canceller's reference (ignored while it is off).
@@ -253,11 +276,13 @@ impl Processing {
             // RNNoise works on 16-bit-scaled samples.
             let mut input = [0.0f32; HOP];
             let mut output = [0.0f32; HOP];
+            let mut speech = 0.0f32;
             for hop in frame.chunks_exact_mut(HOP) {
                 for (scaled, sample) in input.iter_mut().zip(hop.iter()) {
                     *scaled = sample * 32_768.0;
                 }
-                denoiser.process_frame(&mut output, &input);
+                // (Its voice activity estimate comes with the denoising, at no extra cost.)
+                speech = speech.max(denoiser.process_frame(&mut output, &input));
                 for (sample, denoised) in hop.iter_mut().zip(output.iter()) {
                     *sample = if denoised.is_finite() {
                         (denoised / 32_768.0).clamp(-1.0, 1.0)
@@ -266,13 +291,25 @@ impl Processing {
                     };
                 }
             }
+            self.speech = if speech.is_finite() { speech } else { 0.0 };
         } else {
             self.denoiser = None;
+            self.speech = 0.0;
         }
         scale(frame, input_gain());
         raised
     }
+
+    /// Whether the last frame sounded like speech to RNNoise (always false while Voice
+    /// Isolation is off).
+    pub fn speech(&self) -> bool {
+        self.speech >= SPEECH_PROBABILITY
+    }
 }
+
+/// RNNoise's speech probability from which a frame counts as speech for automatic
+/// sensitivity: the activation threshold Discord's own (Krisp) voice detection uses.
+const SPEECH_PROBABILITY: f32 = 0.5;
 
 /// One microphone or speaker device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,13 +416,15 @@ mod tests {
             automatic_gain_control: true,
             listen_to_mic: true,
             input_sensitivity_db: -200.0,
+            automatic_sensitivity: true,
         });
         let now = audio_settings();
         assert!(now.listen_to_mic && now.echo_cancellation);
         assert_eq!(now.input_sensitivity_db, -80.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));
         assert_eq!((now.input_volume, now.output_volume), (1.0, 1.0));
-        assert!(now.voice_isolation && now.automatic_gain_control);
+        assert!(now.voice_isolation && now.automatic_gain_control && now.automatic_sensitivity);
+        assert!(automatic_sensitivity(), "with Voice Isolation on");
         assert!(device_revision() > before);
         // Changing only volumes keeps the device revision (no device reopen).
         let revision = device_revision();
@@ -396,6 +435,24 @@ mod tests {
         assert_eq!(device_revision(), revision);
         assert_eq!(output_gain(), 1.5);
         set_audio_settings(&AudioSettings::default());
+    }
+
+    #[test]
+    fn white_noise_is_not_speech() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut processing = Processing::default();
+        ISOLATION.store(true, Ordering::Release);
+        // Fresh white noise each frame: RNNoise denoises it and doesn't call it speech.
+        let mut seed = 1u32;
+        for _ in 0..50 {
+            let mut frame: Frame = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 16_777_216.0 * 0.1 - 0.05
+            });
+            processing.apply(&mut frame);
+        }
+        assert!(!processing.speech(), "steady noise isn't speech");
+        ISOLATION.store(false, Ordering::Release);
     }
 
     #[test]
@@ -416,6 +473,7 @@ mod tests {
         ISOLATION.store(false, Ordering::Release);
         processing.apply(&mut noisy);
         assert!(processing.denoiser.is_none(), "Studio frees the denoiser");
+        assert!(!processing.speech() && !automatic_sensitivity(), "nothing detects speech without it");
         INPUT_GAIN.store(1.0f32.to_bits(), Ordering::Release);
     }
 

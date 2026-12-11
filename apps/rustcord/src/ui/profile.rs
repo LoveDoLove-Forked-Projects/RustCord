@@ -180,7 +180,7 @@ fn clock(ms: u64) -> String {
 }
 
 /// Discord's name for a Nitro tenure badge ("premium_tenure_12_month_v2").
-fn nitro_tier(badge_id: &str) -> Option<&'static str> {
+pub(super) fn nitro_tier(badge_id: &str) -> Option<&'static str> {
     if badge_id == "premium" {
         return Some("Nitro");
     }

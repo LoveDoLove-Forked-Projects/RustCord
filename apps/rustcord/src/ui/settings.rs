@@ -612,6 +612,9 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// The sidebar, as Discord's (2026): group, pages, each page's sections.
 /// System's sections. Discord's General (what the title bar's X does) is
 /// left out on macOS, which has no tray icon (see `RustCord::tray_available`).
+/// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
+const TOGGLE_RECORDING: &str = "settings_toggle_recording";
+
 const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Custom Keybinds", "Default Keybinds"] } else { &["Custom Keybinds", "Default Keybinds"] };
 
 /// Voice & Video's sections: Game Overlay only where RustCord has one (Windows).
@@ -2808,6 +2811,12 @@ impl RustCord {
             self.voice_ui.changed();
         }
         self.ptt_shortcut_row(ui, t);
+        #[cfg(windows)]
+        {
+            self.toggle_keybind_row(ui, t, crate::hotkey::Toggle::Mute);
+            self.toggle_keybind_row(ui, t, crate::hotkey::Toggle::Deafen);
+            note(ui, t, "These shortcuts work in any app.");
+        }
 
         section(ui, t, general + 1, "Default Keybinds");
         use super::shortcuts::{groups, hint, key_text, COMBOS_TOGGLE, MAC};
@@ -3243,6 +3252,79 @@ impl RustCord {
             note(ui, t, "Until a shortcut is set, RustCord keeps sending while you speak.");
         }
         ui.add_space(8.0);
+    }
+
+    /// A toggle keybind is being recorded in Settings: its shortcut, pressed
+    /// now, must not toggle.
+    pub(crate) fn recording_toggle_key(&self) -> bool {
+        self.settings_open && self.ctx.data(|d| d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some())
+    }
+
+    /// Custom Keybinds' Toggle Mute or Toggle Deafen (Windows): a combination,
+    /// recorded like the overlay's lock shortcut (a key on its own would toggle
+    /// whenever it's typed), and watched while it is set (`hotkey.rs`).
+    #[cfg(windows)]
+    fn toggle_keybind_row(&mut self, ui: &mut Ui, t: &Theme, which: crate::hotkey::Toggle) {
+        use crate::hotkey::Toggle;
+        let rec_id = egui::Id::new(TOGGLE_RECORDING);
+        let recording = ui.data(|d| d.get_temp::<Toggle>(rec_id)) == Some(which);
+        let combo = self.voice_ui.prefs.toggle_key(which);
+        let title = match which {
+            Toggle::Mute => "Toggle Mute",
+            Toggle::Deafen => "Toggle Deafen",
+        };
+        let mut set: Option<Option<(u32, u32)>> = None;
+        ui.horizontal(|ui| {
+            ui.set_height(40.0);
+            ui.label(RichText::new(crate::i18n::tr(title)).font(crate::style::medium(16.0)).color(t.header_primary));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if combo.is_none() { "Record Keybind" } else { "Edit Keybind" }) };
+                if b.clicked() {
+                    ui.data_mut(|d| if recording { d.remove::<Toggle>(rec_id) } else { d.insert_temp(rec_id, which) });
+                }
+                if combo.is_some() && !recording {
+                    ui.add_space(8.0);
+                    if secondary_button(ui, t, "Remove Keybind").clicked() {
+                        set = Some(None);
+                    }
+                }
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                match combo {
+                    Some((key, mods)) => {
+                        for k in crate::overlay::shortcut_keys(key, mods).iter().rev() {
+                            keycap(ui, t, k);
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new(crate::i18n::tr("No keybind set")).size(14.0).color(t.text_muted));
+                    }
+                }
+            });
+        });
+        if recording {
+            note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key.");
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            let other = match which {
+                Toggle::Mute => Toggle::Deafen,
+                Toggle::Deafen => Toggle::Mute,
+            };
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                ui.data_mut(|d| d.remove::<Toggle>(rec_id));
+            } else if let Some(c) = crate::overlay::combo_pressed().filter(|(key, _)| *key != 0x1b) {
+                // (The other toggle's shortcut can't be both.)
+                if self.voice_ui.prefs.toggle_key(other) != Some(c) {
+                    set = Some(Some(c));
+                    ui.data_mut(|d| d.remove::<Toggle>(rec_id));
+                }
+            }
+        } else if combo.is_some() && self.voice_ui.prefs.toggle_is_push_to_talk(which) {
+            note(ui, t, "Push to Talk uses this key, so this shortcut is off.");
+        }
+        if let Some(c) = set {
+            self.voice_ui.prefs.set_toggle_key(which, c);
+            self.voice_ui.changed();
+        }
     }
 
     /// Voice & Video > Game Overlay (Windows): Discord's overlay settings, for

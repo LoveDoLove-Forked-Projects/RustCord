@@ -653,6 +653,7 @@ impl RustCord {
         crate::net_images::LruTextures::install(&cc.egui_ctx);
         crate::net_images::FastImages::install(&cc.egui_ctx);
         crate::video::install(&cc.egui_ctx);
+        crate::hotkey::install(&cc.egui_ctx);
         crate::emoji::install_text_emoji(&cc.egui_ctx);
         style::install_fonts(&cc.egui_ctx);
         style::use_system_scroll_speed(&cc.egui_ctx);
@@ -4605,6 +4606,16 @@ impl eframe::App for RustCord {
             }
         }
         self.tray_actions(ctx);
+        // Toggle Mute / Toggle Deafen keybinds pressed (in any app).
+        let (mute, deafen) = crate::hotkey::take_toggles();
+        if (mute || deafen) && self.screen == Screen::Main && !self.recording_toggle_key() {
+            if mute {
+                self.toggle_self_mute();
+            }
+            if deafen {
+                self.toggle_self_deaf();
+            }
+        }
         self.close_to_tray(ctx);
         self.handle_shortcuts(ctx);
         self.pump_events();

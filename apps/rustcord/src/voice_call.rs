@@ -265,6 +265,13 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
+    /// System > Custom Keybinds: Toggle Mute and Toggle Deafen (Windows), a
+    /// virtual key with `overlay::MOD_*` modifier bits, as recorded by
+    /// `overlay::combo_pressed`; key 0: not set.
+    pub toggle_mute_key: u32,
+    pub toggle_mute_mods: u32,
+    pub toggle_deafen_key: u32,
+    pub toggle_deafen_mods: u32,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
@@ -327,6 +334,10 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            toggle_mute_key: 0,
+            toggle_mute_mods: 0,
+            toggle_deafen_key: 0,
+            toggle_deafen_mods: 0,
             custom_profile: false,
             camera_device: None,
             camera_device_name: None,
@@ -360,6 +371,35 @@ impl VoicePrefs {
         self.local_soundboard_mutes = old.local_soundboard_mutes;
         self.disabled_videos = old.disabled_videos;
         self.sound_uses = old.sound_uses;
+        // (Keybinds aren't voice settings.)
+        self.toggle_mute_key = old.toggle_mute_key;
+        self.toggle_mute_mods = old.toggle_mute_mods;
+        self.toggle_deafen_key = old.toggle_deafen_key;
+        self.toggle_deafen_mods = old.toggle_deafen_mods;
+    }
+
+    /// A toggle keybind as (key, modifiers), `None` while not set.
+    pub fn toggle_key(&self, which: crate::hotkey::Toggle) -> Option<(u32, u32)> {
+        let (key, mods) = match which {
+            crate::hotkey::Toggle::Mute => (self.toggle_mute_key, self.toggle_mute_mods),
+            crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods),
+        };
+        (key != 0).then_some((key, mods))
+    }
+
+    #[cfg(windows)]
+    pub fn set_toggle_key(&mut self, which: crate::hotkey::Toggle, combo: Option<(u32, u32)>) {
+        let (key, mods) = combo.unwrap_or((0, 0));
+        match which {
+            crate::hotkey::Toggle::Mute => (self.toggle_mute_key, self.toggle_mute_mods) = (key, mods),
+            crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods) = (key, mods),
+        }
+    }
+
+    /// A toggle keybind on the Push to Talk key (with or without modifiers):
+    /// pressing it would also hold Push to Talk, so the toggle stays off.
+    pub fn toggle_is_push_to_talk(&self, which: crate::hotkey::Toggle) -> bool {
+        self.push_to_talk && self.toggle_key(which).is_some_and(|(key, _)| key == self.ptt_key)
     }
 
     fn audio(&self) -> voice::AudioSettings {
@@ -436,6 +476,9 @@ impl VoiceUi {
         voice::set_video_hardware_acceleration(self.prefs.video_hardware_acceleration);
         // (Push to Talk without a key yet would mute you for good: voice activity until one is set.)
         crate::hotkey::set_push_to_talk((self.prefs.push_to_talk && self.prefs.ptt_key != 0).then_some(self.prefs.ptt_key));
+        use crate::hotkey::Toggle;
+        let toggle = |which| self.prefs.toggle_key(which).filter(|_| !self.prefs.toggle_is_push_to_talk(which));
+        crate::hotkey::set_toggle_keys(toggle(Toggle::Mute), toggle(Toggle::Deafen));
     }
 
     /// Whether the mic test is running. One that stopped by itself (its idle

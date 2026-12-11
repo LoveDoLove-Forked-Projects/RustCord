@@ -13,6 +13,7 @@ mod voice_call;
 mod camera;
 mod golive;
 mod audio;
+mod autostart;
 mod backdrop;
 mod backend;
 mod browser_locale;
@@ -106,7 +107,10 @@ fn main() -> eframe::Result<()> {
         .with_app_id("rustcord")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([940.0, 560.0])
-        .with_icon(app_icon());
+        .with_icon(app_icon())
+        // Started at sign-in with "Start RustCord minimized": shown without
+        // taking the focus, on its way to the tray (see `RustCord::update`).
+        .with_active(!autostart::started_minimized());
     // Discord's desktop app draws its own title bar. On macOS it keeps the
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).

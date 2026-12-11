@@ -148,6 +148,15 @@ impl Updater {
     }
 }
 
+/// The program RustCordSetup installed, when this copy is it (whatever the
+/// update switch says). Only such a copy may put itself among the programs
+/// Windows starts at sign-in (autostart.rs). Looked up once.
+#[cfg(windows)]
+pub fn installed_exe() -> Option<&'static Path> {
+    static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| Install::find(false).map(|i| i.exe())).as_deref()
+}
+
 /// Where this copy is installed, and so how a new version replaces it.
 #[derive(Clone, Debug, PartialEq)]
 enum Install {

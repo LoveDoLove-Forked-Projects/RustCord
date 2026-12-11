@@ -460,6 +460,10 @@ pub struct LocalPrefs {
     /// The graphics driver ("renderer, OpenGL version") last seen drawing the
     /// frameless window in place: no check while it stays the same.
     pub frame_checked: String,
+    /// Discord's "Start Minimized": started at sign-in, RustCord goes
+    /// straight to the tray (Windows, see autostart.rs). Kept while opening
+    /// at sign-in is off, for when it's on again.
+    pub start_minimized: bool,
     // ---- Notifications ----
     /// Windows notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
@@ -636,6 +640,7 @@ impl Default for LocalPrefs {
             minimize_to_tray: true,
             windows_title_bar: None,
             frame_checked: String::new(),
+            start_minimized: false,
             desktop_notifications: true,
             unread_badge: true,
             taskbar_flashing: true,

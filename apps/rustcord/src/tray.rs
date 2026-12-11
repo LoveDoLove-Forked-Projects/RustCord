@@ -43,7 +43,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_tray_state, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -59,6 +59,10 @@ pub fn round_corners(_: isize) {}
 pub fn to_tray(_: isize) {}
 #[cfg(not(windows))]
 pub fn from_tray(_: isize) {}
+#[cfg(not(windows))]
+pub fn cloak(_: isize, _: bool) {}
+#[cfg(not(windows))]
+pub fn start_minimized(_: isize, _: bool, _: bool) {}
 #[cfg(not(windows))]
 pub fn is_foreground(_: isize) -> Option<bool> {
     None
@@ -920,9 +924,17 @@ mod win {
     /// tray's own menu) until it came back. The taskbar only looks at the
     /// style when a window is shown, hence hiding it for that moment.
     pub fn to_tray(hwnd: isize) {
+        // SAFETY: a question about RustCord's own window.
+        let maximized = unsafe { IsZoomed(hwnd as HWND) } != 0;
+        park(hwnd, maximized);
+    }
+
+    /// `to_tray`, for a window that comes back maximized or not.
+    fn park(hwnd: isize, maximized: bool) {
+        // SAFETY: RustCord's own window; its extended style is put back by
+        // `from_tray`.
         unsafe {
             let h = hwnd as HWND;
-            let maximized = IsZoomed(h) != 0;
             let ex = GetWindowLongW(h, GWL_EXSTYLE);
             EX_STYLE.store(ex as isize, Ordering::Relaxed);
             ShowWindow(h, SW_HIDE);
@@ -930,17 +942,55 @@ mod win {
             // Minimized off the screen, where Windows keeps minimized windows
             // that are on the taskbar: one that isn't would otherwise sit as
             // a small bar above the taskbar.
-            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
-            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-            if GetWindowPlacement(h, &mut wp) == 0 {
-                ShowWindow(h, SW_SHOWMINNOACTIVE);
-                return;
-            }
-            wp.showCmd = SW_SHOWMINNOACTIVE as u32;
-            wp.flags = WPF_SETMINPOSITION | if maximized { WPF_RESTORETOMAXIMIZED } else { 0 };
-            wp.ptMinPosition = POINT { x: -32000, y: -32000 };
-            SetWindowPlacement(h, &wp);
+            minimize(h, maximized, true);
         }
+    }
+
+    /// Minimize the window without activating anything, coming back
+    /// maximized or not; `off_screen`: kept at -32000 while minimized.
+    unsafe fn minimize(h: HWND, maximized: bool, off_screen: bool) {
+        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(h, &mut wp) == 0 {
+            ShowWindow(h, SW_SHOWMINNOACTIVE);
+            return;
+        }
+        wp.showCmd = SW_SHOWMINNOACTIVE as u32;
+        wp.flags = if maximized { WPF_RESTORETOMAXIMIZED } else { 0 };
+        if off_screen {
+            wp.flags |= WPF_SETMINPOSITION;
+            wp.ptMinPosition = POINT { x: -32000, y: -32000 };
+        }
+        SetWindowPlacement(h, &wp);
+    }
+
+    /// Take the window off the screen, or put it back, while Windows still
+    /// counts it as shown (DWM cloaking): it keeps getting paint messages.
+    pub fn cloak(hwnd: isize, on: bool) {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+        if hwnd == 0 {
+            return;
+        }
+        let on = i32::from(on);
+        // SAFETY: a BOOL and its size, for RustCord's own window.
+        unsafe { DwmSetWindowAttribute(hwnd as HWND, DWMWA_CLOAK as u32, (&on as *const i32).cast(), 4) };
+    }
+
+    /// "Start RustCord minimized", once eframe has shown the window (cloaked,
+    /// see `RustCord::update`): to the tray, as `to_tray` does, or with no
+    /// tray minimized on the taskbar, without activating anything; then
+    /// uncloaked where it went. `maximized`: it comes back maximized.
+    pub fn start_minimized(hwnd: isize, to_tray: bool, maximized: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        if to_tray {
+            park(hwnd, maximized);
+        } else {
+            // SAFETY: RustCord's own window.
+            unsafe { minimize(hwnd as HWND, maximized, false) };
+        }
+        cloak(hwnd, false);
     }
 
     /// Back from the tray: on the taskbar again, as it was (maximized or not).

@@ -523,6 +523,9 @@ pub struct RustCord {
     tray_usable: bool,
     /// The window is hidden in the notification area.
     window_hidden: bool,
+    /// Started at sign-in with "Start RustCord minimized" (Windows): the
+    /// window goes to the tray once eframe has shown it (see `update`).
+    start_minimized: bool,
     /// The window's size while it was last shown (see `raw_input_hook`).
     laid_out_at: Option<egui::Rect>,
     /// RustCord is quitting for real (the tray's Quit, a restart, another
@@ -897,6 +900,7 @@ impl RustCord {
             tray,
             tray_usable,
             window_hidden: false,
+            start_minimized: crate::autostart::started_minimized(),
             quitting: false,
             laid_out_at: None,
             window_file,
@@ -1292,7 +1296,9 @@ impl RustCord {
     /// is passed on): it leaves the other RustCords and their settings alone.
     pub fn restart(&mut self, ctx: &egui::Context) {
         if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
-            let args: Vec<String> = std::env::args().skip(1).collect();
+            // (A restart isn't a sign-in: the new window doesn't start in
+            // the tray.)
+            let args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED).collect();
             #[cfg(target_os = "linux")]
             let mut cmd = crate::linux::desktop_command(exe);
             #[cfg(not(target_os = "linux"))]
@@ -4535,12 +4541,27 @@ impl eframe::App for RustCord {
                     crate::tray::round_corners(w.hwnd.get());
                     crate::tray::set_window_icons(w.hwnd.get());
                     // Where it was last closed. Still hidden: eframe shows
-                    // the window once this first frame is drawn.
+                    // the window once this first frame is drawn. (Started
+                    // minimized, it isn't maximized now: showing it so would
+                    // take the focus. It comes back from the tray maximized.)
                     if let Some(place) = &self.window_place {
-                        crate::window_place::apply(self.hwnd, place);
+                        let maximized = place.maximized && !self.start_minimized;
+                        crate::window_place::apply(self.hwnd, &crate::window_place::Placement { maximized, ..*place });
+                    }
+                    // Started minimized: shown cloaked, so that it is never
+                    // seen before it goes to the tray on the next frame (a
+                    // window eframe hasn't shown yet would be shown again).
+                    if self.start_minimized {
+                        crate::tray::cloak(self.hwnd, true);
+                        ctx.request_repaint();
                     }
                 }
             }
+        } else if std::mem::take(&mut self.start_minimized) {
+            let to_tray = self.tray_available();
+            crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
+            self.window_hidden = to_tray;
+            log::info!("window: started minimized, {}", if to_tray { "in the notification area" } else { "on the taskbar" });
         }
         // The provider player goes where the previous frame drew its box, now
         // that this frame is on screen (see `manage_players`).

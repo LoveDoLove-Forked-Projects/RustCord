@@ -2758,11 +2758,34 @@ impl RustCord {
         }
     }
 
+    /// Discord's startup switches (Windows), for an installed RustCord only:
+    /// a copy run from anywhere else never puts itself among what Windows
+    /// starts at sign-in (see autostart.rs). The sign-in entry is written
+    /// only when a switch is flipped.
+    #[cfg(windows)]
+    fn startup_rows(&mut self, ui: &mut Ui, t: &Theme) {
+        let Some(exe) = crate::updater::installed_exe() else { return };
+        let opens = crate::autostart::opens_at_login(exe);
+        if let Some(v) = toggle_row(ui, t, "Automatically open RustCord when your computer starts up", "", opens) {
+            crate::autostart::set(exe, v, self.prefs.start_minimized);
+        }
+        // As in Discord: only with the switch above on, and off while it's off.
+        let minimized = opens && self.prefs.start_minimized;
+        let picked = ui.add_enabled_ui(opens, |ui| toggle_row(ui, t, "Start RustCord minimized", "Start RustCord in the background, out of your way.", minimized)).inner;
+        if let Some(v) = picked {
+            self.prefs.start_minimized = v;
+            self.save_prefs();
+            crate::autostart::set(exe, true, v);
+        }
+    }
+
     fn system_tab(&mut self, ui: &mut Ui, t: &Theme) {
         // Discord's General: what the title bar's X does (not on macOS).
         let general = usize::from(cfg!(any(windows, target_os = "linux")));
         if general == 1 {
             section(ui, t, 0, "General");
+            #[cfg(windows)]
+            self.startup_rows(ui, t);
             if self.tray_available() {
                 if let Some(v) = toggle_row(ui, t, "Minimize RustCord to System Tray", "Clicking X minimizes RustCord instead of closing it completely.", self.prefs.minimize_to_tray) {
                     self.prefs.minimize_to_tray = v;

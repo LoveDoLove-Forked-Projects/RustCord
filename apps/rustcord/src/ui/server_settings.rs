@@ -257,8 +257,8 @@ const SYSTEM_FLAGS: &[(u64, &str)] = &[
     (1 << 2, "Send helpful tips for server setup."),
 ];
 
-/// Discord's role colour presets (two rows of ten).
-const ROLE_COLORS: [u32; 20] = [
+/// Discord's colour presets for roles and server folders (two rows of ten).
+pub(super) const ROLE_COLORS: [u32; 20] = [
     0x1abc9c, 0x2ecc71, 0x3498db, 0x9b59b6, 0xe91e63, 0xf1c40f, 0xe67e22, 0xe74c3c, 0x95a5a6, 0x607d8b, 0x11806a,
     0x1f8b4c, 0x206694, 0x71368a, 0xad1457, 0xc27c0e, 0xa84300, 0x992d22, 0x979c9f, 0x546e7a,
 ];
@@ -3737,7 +3737,7 @@ fn radio(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
 }
 
 /// A colour square; selected ones carry a check.
-fn swatch(ui: &mut Ui, color: u32, size: Vec2, selected: bool) -> Response {
+pub(super) fn swatch(ui: &mut Ui, color: u32, size: Vec2, selected: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     ui.painter().rect_filled(r, 4.0, rgb(color));
     if selected {
@@ -3746,7 +3746,7 @@ fn swatch(ui: &mut Ui, color: u32, size: Vec2, selected: bool) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn paint_check(ui: &Ui, r: Rect, color: u32) {
+pub(super) fn paint_check(ui: &Ui, r: Rect, color: u32) {
     let c = rgb(color);
     let light = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32 > 160.0;
     let size = (r.height() * 0.55).clamp(9.0, 18.0);

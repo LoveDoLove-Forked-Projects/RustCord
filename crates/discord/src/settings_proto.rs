@@ -871,6 +871,35 @@ impl RawSettings {
         Ok(self.store_server_list(entries, &rest))
     }
 
+    /// Folder Settings: give a folder a new name and colour, keeping its servers, its id
+    /// and any other bytes. Like Discord's client, an empty name and no colour (the
+    /// default) are left out. Returns the patch for `PATCH /users/@me/settings-proto/1`,
+    /// or `None` when nothing changes.
+    pub fn edit_folder(&mut self, folder: u64, name: &str, color: Option<u32>) -> Result<Option<String>, DecodeError> {
+        let (mut entries, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
+        let Some(at) = entries.iter().position(|(f, _)| f.id == Some(folder)) else { return Ok(None) };
+        let color = color.map(|c| c & 0xff_ffff);
+        let entry = fields(&entries[at].1)?.into_iter().next().ok_or(DecodeError)?;
+        let mut body = Vec::new();
+        for sub in fields(entry.message()?)? {
+            if sub.number != 3 && sub.number != 4 {
+                body.extend_from_slice(sub.raw);
+            }
+        }
+        if !name.is_empty() {
+            string_field(3, name, &mut body);
+        }
+        if let Some(color) = color {
+            let mut wrapped = vec![1 << 3];
+            write_varint(u64::from(color), &mut wrapped);
+            message(4, &wrapped, &mut body);
+        }
+        let mut raw = Vec::new();
+        message(1, &body, &mut raw);
+        entries[at] = (decode_folder(&body)?, raw);
+        Ok(self.store_server_list(entries, &rest))
+    }
+
     /// Put the server list back together from its entries (and the bytes that aren't
     /// entries); the patch when it changed.
     fn store_server_list(&mut self, entries: Vec<ListEntry>, rest: &[u8]) -> Option<String> {
@@ -1091,6 +1120,36 @@ mod move_tests {
         assert!(s.move_folder(9, GuildMove::After(Id(3))).unwrap().is_none());
         assert!(s.move_folder(7, GuildMove::Last).unwrap().is_none());
         assert_eq!(s.sections.get(&11).cloned(), section11);
+    }
+
+    #[test]
+    fn folder_settings_rename_and_recolour() {
+        // A folder with a field RustCord doesn't know, which must survive.
+        let mut entry = folder(&[3, 4], Some(9), Some("Old"));
+        let mut body = fields(&entry).unwrap()[0].message().unwrap().to_vec();
+        message(99, b"keep", &mut body);
+        entry.clear();
+        message(1, &body, &mut entry);
+        let mut s = settings(&[folder(&[1], None, None), entry]);
+        let section11 = s.sections.get(&11).cloned();
+
+        assert!(s.edit_folder(9, "Games", Some(0x1abc9c)).unwrap().is_some());
+        let f = &s.folders()[1];
+        assert_eq!((f.id, f.name.as_deref(), f.color), (Some(9), Some("Games"), Some(0x1abc9c)));
+        assert_eq!(f.guild_ids, vec![Id(3), Id(4)]);
+        let raw = s.sections.get(&14).unwrap();
+        assert!(raw.windows(4).any(|w| w == b"keep"));
+        assert_eq!(s.sections.get(&11).cloned(), section11);
+
+        // The same again changes nothing; an unknown folder neither.
+        assert!(s.edit_folder(9, "Games", Some(0x1abc9c)).unwrap().is_none());
+        assert!(s.edit_folder(7, "Nope", None).unwrap().is_none());
+
+        // An empty name and the default colour leave both fields out.
+        assert!(s.edit_folder(9, "", None).unwrap().is_some());
+        let f = &s.folders()[1];
+        assert_eq!((f.name.as_deref(), f.color), (None, None));
+        assert_eq!(ids(&s), vec![(None, vec![1]), (Some(9), vec![3, 4])]);
     }
 }
 

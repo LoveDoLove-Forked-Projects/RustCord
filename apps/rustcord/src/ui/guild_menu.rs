@@ -89,6 +89,30 @@ pub enum GuildDialog {
     ActiveThreads { guild: Id },
 }
 
+/// Something a server folder's menu row does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FolderAct {
+    MarkRead,
+    Move(GuildMove),
+    Settings,
+    CloseAll,
+}
+
+/// Folder Settings (a folder's name and colour), while open.
+#[derive(Clone)]
+pub struct FolderDialog {
+    pub folder: u64,
+    pub name: String,
+    /// `None`: the default colour.
+    pub color: Option<u32>,
+    /// The name box takes the keyboard when the dialog opens, as on Discord.
+    focus: bool,
+}
+
+/// The colour Discord's client gives a folder without one (BRAND_500); picking it saves
+/// no colour.
+const DEFAULT_FOLDER_COLOR: u32 = 0x5865f2;
+
 /// A menu row (the server and channel menus share them); submenus open
 /// beside their row while hovered. `sub` is a muted second line.
 pub(super) enum Row<A = GuildAct> {
@@ -133,8 +157,88 @@ impl RustCord {
         self.server_menu = None;
         self.channel_menu = None;
         self.dm_menu = None;
+        self.folder_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Right-click on a server folder (closed or open).
+    pub fn open_folder_menu(&mut self, folder: u64, at: Pos2) {
+        self.server_menu = None;
+        self.guild_menu = None;
+        self.channel_menu = None;
+        self.dm_menu = None;
+        self.folder_menu = Some((folder, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Discord's folder context menu (web module 865815, read 2026-12-11): Mark Folder
+    /// as Read | Move to... | Folder Settings, Close All Folders.
+    pub fn folder_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((f, at, opened)) = self.folder_menu else { return };
+        let Some(rows) = self.folder_menu_rows(f) else {
+            self.folder_menu = None;
+            return;
+        };
+        let t = self.theme.clone();
+        let mut picked = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("folder_menu"), at, &rows, 0, &mut picked, &mut rects);
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1
+            && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.folder_menu = None;
+        }
+        let Some(act) = picked else { return };
+        match act {
+            FolderAct::MarkRead => {
+                let guilds = self.store.folders.iter().find(|x| x.id == Some(f)).map(|x| x.guild_ids.clone()).unwrap_or_default();
+                self.mark_guilds_read(&guilds);
+            }
+            FolderAct::Move(to) => self.move_folder(f, to),
+            FolderAct::Settings => {
+                if let Some(x) = self.store.folders.iter().find(|x| x.id == Some(f)) {
+                    self.guild_dialog = None;
+                    self.folder_dialog = Some(FolderDialog { folder: f, name: x.name.clone().unwrap_or_default(), color: x.color, focus: true });
+                }
+            }
+            FolderAct::CloseAll => {
+                self.expanded_folders.clear();
+                crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+            }
+        }
+    }
+
+    /// The folder menu's rows, or `None` when the folder is gone.
+    fn folder_menu_rows(&self, f: u64) -> Option<Vec<Row<FolderAct>>> {
+        let folder = self.store.folders.iter().find(|x| x.id == Some(f))?;
+        // Discord: any server in it with something unread or a mention.
+        let unread = folder.guild_ids.iter().any(|g| self.store.guild_has_unread(*g) || self.store.guild_mentions(*g) > 0);
+        let mut rows = vec![Row::Item { glyph: None, label: "Mark Folder as Read".into(), sub: None, act: FolderAct::MarkRead, danger: false, enabled: unread }];
+        // "Move to..." only when the list has somewhere else to go: the rail's top
+        // level, which starts with servers joined since the list was saved.
+        let shown: Vec<Option<u64>> = self.store.folders.iter().filter(|x| x.guild_ids.iter().any(|g| self.store.guilds.contains_key(g))).map(|x| x.id).collect();
+        let stored: std::collections::HashSet<Id> = self.store.folders.iter().flat_map(|x| x.guild_ids.iter().copied()).collect();
+        let joined = self.store.guild_order.iter().filter(|g| !stored.contains(g)).count();
+        if joined + shown.len() > 1 {
+            let first = joined == 0 && shown.first() == Some(&Some(f));
+            let last = shown.last() == Some(&Some(f));
+            let place = |label: &str, to, at_end: bool| Row::Item { glyph: None, label: label.into(), sub: None, act: FolderAct::Move(to), danger: false, enabled: !at_end };
+            rows.push(Row::Sep);
+            rows.push(Row::Sub {
+                glyph: None,
+                label: "Move to...".into(),
+                sub: None,
+                rows: vec![place("First in List", GuildMove::First, first), place("Last in List", GuildMove::Last, last)],
+            });
+        }
+        rows.push(Row::Sep);
+        rows.push(item(None, "Folder Settings", FolderAct::Settings));
+        if !self.expanded_folders.is_empty() {
+            rows.push(item(None, "Close All Folders", FolderAct::CloseAll));
+        }
+        Some(rows)
     }
 
     /// Discord's guild context menu (the server icon's right-click menu).
@@ -376,6 +480,18 @@ impl RustCord {
         }
     }
 
+    /// Folder Settings' Done: save the folder's name and colour to your account.
+    pub fn edit_folder(&mut self, folder: u64, name: &str, color: Option<u32>) {
+        match self.account_proto.edit_folder(folder, name, color) {
+            Ok(Some(patch)) => {
+                self.store.folders = self.account_proto.folders();
+                self.api("gm:move", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
+            }
+            Ok(None) => {}
+            Err(_) => self.toast(crate::i18n::tr("Something went wrong while trying to save your server folder. Please try again later."), true),
+        }
+    }
+
     /// "Mark as Read": every unread channel and thread of the server, in one
     /// bulk ack like Discord's.
     pub fn mark_guild_read(&mut self, g: Id) {
@@ -456,7 +572,9 @@ impl RustCord {
     /// The dialogs opened from the server menus (called every frame).
     pub fn guild_dialog_ui(&mut self, ctx: &egui::Context) {
         self.guild_menu_ui(ctx);
+        self.folder_menu_ui(ctx);
         self.channel_menu_ui(ctx);
+        self.folder_dialog_ui(ctx);
         for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident"] {
             match self.api_take(tag) {
                 Some(Err(e)) => self.toast(format!("{}: {e}", crate::i18n::tr(failure(tag))), true),
@@ -487,6 +605,53 @@ impl RustCord {
 
     fn guild_dialog_guild(&self) -> Option<Id> {
         self.guild_dialog.as_ref().map(dialog_guild)
+    }
+
+    // ---- Folder Settings -------------------------------------------------------------
+
+    /// Discord's Folder Settings (web module 672551): the folder's name (up to 32
+    /// characters, "Server Folder" as the hint), its colour, and Done, which saves.
+    fn folder_dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.folder_dialog.take() else { return };
+        if !self.store.folders.iter().any(|f| f.id == Some(d.folder)) {
+            return;
+        }
+        let t = self.theme.clone();
+        let mut done = false;
+        let close = dialog(ctx, &t, "Folder Settings", None, 440.0, |ui| {
+            ui.label(RichText::new(crate::i18n::tr("Folder Name")).font(crate::style::medium(14.0)).color(t.header_primary));
+            ui.add_space(8.0);
+            Frame::none().fill(t.input_bg).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut d.name)
+                        .id(egui::Id::new("folder_settings_name"))
+                        .frame(false)
+                        .char_limit(32)
+                        .hint_text(RichText::new(crate::i18n::tr("Server Folder")).color(t.text_muted))
+                        .font(FontId::proportional(16.0))
+                        .text_color(t.text_normal)
+                        .desired_width(f32::INFINITY),
+                );
+                if std::mem::take(&mut d.focus) {
+                    r.request_focus();
+                }
+                done |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+            ui.add_space(16.0);
+            ui.label(RichText::new(crate::i18n::tr("Folder Colour")).font(crate::style::medium(14.0)).color(t.header_primary));
+            ui.add_space(8.0);
+            folder_colours(ui, &t, &mut d.color);
+            ui.add_space(24.0);
+            footer(ui, |ui| {
+                done |= primary(ui, &t, "Done").clicked();
+            });
+        });
+        if done {
+            // Like Discord's, the default colour is saved as no colour.
+            self.edit_folder(d.folder, &d.name, d.color.filter(|c| *c != DEFAULT_FOLDER_COLOR));
+        } else if !close && self.folder_dialog.is_none() {
+            self.folder_dialog = Some(d);
+        }
     }
 
     // ---- Notification Settings -----------------------------------------------------
@@ -1220,6 +1385,49 @@ fn sep(ui: &mut Ui, t: &Theme) {
     let y = ui.cursor().top();
     ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
     ui.add_space(14.0);
+}
+
+/// Discord's folder colour picker, laid out like the role colour one: the default
+/// colour (how a folder without one looks), a custom colour, then Discord's presets.
+fn folder_colours(ui: &mut Ui, t: &Theme, color: &mut Option<u32>) {
+    use super::server_settings::{paint_check, swatch, ROLE_COLORS};
+    let to_u32 = |c: Color32| u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b());
+    let default = to_u32(t.accent);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if swatch(ui, default, vec2(66.0, 50.0), color.is_none_or(|c| c == DEFAULT_FOLDER_COLOR)).on_hover_text(crate::i18n::tr("Default")).clicked() {
+            *color = None;
+        }
+        let custom = color.filter(|c| *c != DEFAULT_FOLDER_COLOR && !ROLE_COLORS.contains(c));
+        let shown = color.map_or(t.accent, |c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+        let mut rgb = [shown.r(), shown.g(), shown.b()];
+        let r = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size = vec2(66.0, 50.0);
+                egui::color_picker::color_edit_button_srgb(ui, &mut rgb)
+            })
+            .inner
+            .on_hover_text(crate::i18n::tr("Custom colour"));
+        if let Some(c) = custom {
+            paint_check(ui, r.rect, c);
+        }
+        if r.changed() {
+            *color = Some(u32::from(rgb[0]) << 16 | u32::from(rgb[1]) << 8 | u32::from(rgb[2]));
+        }
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+            for row in ROLE_COLORS.chunks(10) {
+                ui.horizontal(|ui| {
+                    for &c in row {
+                        if swatch(ui, c, vec2(20.0, 20.0), *color == Some(c)).clicked() {
+                            *color = Some(c);
+                        }
+                    }
+                });
+            }
+        });
+    });
 }
 
 #[cfg(test)]

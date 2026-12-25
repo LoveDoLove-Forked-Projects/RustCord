@@ -161,6 +161,7 @@ enum FriendAct {
     /// Start a call in your DM with them: with the camera on, or voice only.
     Call(bool),
     AddNote,
+    FakeMessage,
     Nickname,
     Invite(Id),
     Remove,
@@ -750,6 +751,14 @@ impl RustCord {
                     self.open_full_profile(u, None);
                 }
             }
+            FriendAct::FakeMessage => match self.viewport_channel().or(self.current_channel) {
+                Some(ch) => {
+                    if let Some(u) = person {
+                        self.open_fake_modal(ch, Some(u), crate::ui::fake_message_ui::FakeMode::Message);
+                    }
+                }
+                None => self.toast(crate::i18n::tr("Open a channel first."), true),
+            },
             FriendAct::Nickname => self.open_friend_nickname(user),
             FriendAct::Invite(server) => self.invite_from_profile(user, server),
             FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
@@ -786,6 +795,9 @@ impl RustCord {
             item(None, "Start a Call", FriendAct::Call(false)),
             Row::Item { glyph: None, label: "Add Note".into(), sub: Some("Only visible to you".into()), act: FriendAct::AddNote, danger: false, enabled: true },
         ];
+        if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
+            rows.push(item(None, "Fake Message", FriendAct::FakeMessage));
+        }
         if let Some(label) = self.friend_nickname_row(user) {
             rows.push(item(None, label, FriendAct::Nickname));
         }

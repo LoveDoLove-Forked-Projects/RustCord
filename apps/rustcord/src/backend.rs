@@ -161,6 +161,8 @@ pub enum Command {
     FetchTextPreview(String),
     /// A Spotify player page (`open.spotify.com/embed/…`), for a link's card.
     FetchSpotifyPage(String),
+    /// USRBG's public list of user banners (the USRBG plugin).
+    FetchUsrbg,
     /// Quests + Orbs balance.
     FetchQuests,
     /// Accept a quest (with its sealed traffic metadata), then refresh.
@@ -184,6 +186,9 @@ pub enum Command {
     /// A soundboard sound for your outgoing voice (the MicSoundboard plugin):
     /// mono 48 kHz samples, volume applied, for the call `gen` in `channel` only.
     VoiceMicSound { gen: u64, channel: Id, sound: std::sync::Arc<[f32]> },
+    /// Live application audio for your outgoing voice (the MicSoundboard plugin):
+    /// capture `app` at `volume`, or stop with `None`, for the call `gen` in `channel`.
+    VoiceMicApp { gen: u64, channel: Id, app: Option<String>, volume: f32 },
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
     SpotifyPoll { user: Id, fresh: bool },
@@ -193,6 +198,9 @@ pub enum Command {
     /// to (online, sharing activity, the switch on). Sent when that changes
     /// and after each new session; the system says when the song changes.
     SoundCloud { share: bool },
+    /// MusicRichPresence (Rencord): poll this scrobbler and put what plays in
+    /// your presence; `config` None stops polling and clears it.
+    MusicRichPresence { config: Option<rencord::plugins::music_rich_presence::Config> },
     /// Turn the camera on (this device id; "" = the first camera) or off, in the running call.
     Camera(Option<String>),
     /// Send a raw gateway payload (e.g. op 31, the soundboard sounds request).
@@ -203,6 +211,9 @@ pub enum Command {
     /// The games' Rich Presence activities now (application ID, RPC activity):
     /// resolved (name, images) and put in your presence. Empty clears them.
     RpcActivities(Vec<(String, serde_json::Value)>),
+    /// CustomRPC's activity (Vencord's local Activity shape): its pictures
+    /// are resolved and put in your presence; None clears it.
+    CustomActivity(Option<serde_json::Value>),
     /// The game detected running (`crate::games`) as a presence activity; None clears it.
     DetectedGame(Option<serde_json::Value>),
     /// Download Discord's list of detectable games (sending the saved list's ETag) and save it.
@@ -347,6 +358,8 @@ pub enum Event {
     TextPreview { url: String, result: Result<(String, u64), String> },
     /// A Spotify player page's facts, by player address.
     SpotifyPage { src: String, result: Result<crate::ui::spotify_card::Details, String> },
+    /// USRBG's public list of user banners, for the USRBG plugin.
+    Usrbg { result: Result<rencord::plugins::usrbg::Data, String> },
     Profile { user: Id, guild: Option<Id>, result: Result<UserProfile, String> },
     /// A DM channel object to switch to.
     DmOpened(serde_json::Value),
@@ -941,6 +954,27 @@ impl MemberSearch {
     }
 }
 
+/// The MicSoundboard plugin's live application audio in the running call.
+struct MicAppAudio {
+    gen: u64,
+    channel: Id,
+    app: String,
+    audio: voice::AppAudio,
+}
+
+/// Start capturing `app` for the mic, reporting a failure as a toast.
+fn start_mic_app(call: Option<&voice::VoiceHandle>, gen: u64, channel: Id, app: String, volume: f32, em: &Emitter) -> Option<MicAppAudio> {
+    let call = call?;
+    match call.start_app_audio(&app, volume) {
+        Ok(audio) => Some(MicAppAudio { gen, channel, app, audio }),
+        Err(e) => {
+            log::warn!("voice: couldn't capture '{app}' for the mic: {e}");
+            em.emit(Event::Error(crate::i18n::trf("Couldn't capture audio from {app}: {e}", &[("app", &app), ("e", &e)])));
+            None
+        }
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
     #[cfg(windows)]
@@ -964,6 +998,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Which call that is, as the app counts them.
     let mut call_gen = 0;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
+    // MicSoundboard's live application audio: the running capture and what was last asked for.
+    let mut mic_app: Option<MicAppAudio> = None;
+    let mut mic_app_wanted: Option<(u64, Id, String, f32)> = None;
     let mut suppressed = false;
     // Your camera is on in the call (voice states say so: `self_video`).
     let mut video_on = false;
@@ -1010,10 +1047,16 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // "Listening to SoundCloud": a task of its own, told whether to share.
     let (soundcloud, soundcloud_rx) = unbounded_channel();
     tokio::spawn(crate::soundcloud::run(soundcloud_rx, presence.clone()));
+    // MusicRichPresence (Rencord): polled only while its config says so.
+    let (music_presence, music_presence_rx) = unbounded_channel();
+    tokio::spawn(crate::music_rich_presence::run(music_presence_rx, presence.clone()));
     // Bumped by every login: a look started under the last account doesn't
     // put its token or its track into the next one's.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // CustomRPC's own generation: its activity takes the same asset maps as
+    // games' Rich Presence, but resolving one must not cancel the other.
+    let custom_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // Your status is saved one change at a time, and only the newest of those
     // waiting: (how many were asked for, whose turn it is).
     let mut status_saves: std::sync::Arc<(std::sync::atomic::AtomicU64, tokio::sync::Mutex<()>)> = Default::default();
@@ -1078,6 +1121,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 // nor are the games' activities still being looked up for it.
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                custom_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(mut c) = spotify_token.lock() {
                     *c = None;
                 }
@@ -1459,6 +1503,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
                 call_gen = gen;
+                mic_app = None;
+                if let Some((g, ch, app, volume)) = mic_app_wanted.clone() {
+                    if g == gen && voice_where.is_some_and(|w| w.1 == ch) {
+                        mic_app = start_mic_app(call.as_ref(), g, ch, app, volume, &em);
+                    }
+                }
             }
             Command::RpcUser(user) => {
                 if user.is_null() {
@@ -1502,51 +1552,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                                 n
                             }
                         };
-                        // Image URLs become Discord "external assets" (mp:external/…).
-                        let asked = |u: &String| assets.lock().map(|a| a.contains_key(u)).unwrap_or(true) || failed.lock().map(|f| f.contains(u)).unwrap_or(true);
-                        let wanted: Vec<String> = crate::rpc::image_urls(activity).into_iter().filter(|u| !asked(u)).collect();
-                        if !wanted.is_empty() {
-                            let body = serde_json::json!({ "urls": wanted });
-                            let answer = http.request(reqwest::Method::POST, &format!("/applications/{client_id}/external-assets"), Some(body)).await;
-                            if let (Ok(v), Ok(mut a)) = (&answer, assets.lock()) {
-                                for item in v.as_array().into_iter().flatten() {
-                                    if let (Some(url), Some(path)) = (item["url"].as_str(), item["external_asset_path"].as_str()) {
-                                        a.insert(url.to_string(), format!("mp:{path}"));
-                                    }
-                                }
-                            }
-                            let resolved = assets.lock().map(|a| a.clone()).unwrap_or_default();
-                            if let Ok(mut f) = failed.lock() {
-                                f.extend(wanted.into_iter().filter(|u| !resolved.contains_key(u)));
-                            }
-                        }
-                        let mut map = assets.lock().map(|a| a.clone()).unwrap_or_default();
-                        // Pictures named by key ("map_forest"): the gateway wants
-                        // the asset's ID, from the application's asset list.
-                        if crate::rpc::names_asset_keys(activity) {
-                            let known = asset_ids.lock().ok().and_then(|m| m.get(client_id).cloned());
-                            let ids = match known {
-                                Some(ids) => ids,
-                                None => match http.request(reqwest::Method::GET, &format!("/oauth2/applications/{client_id}/assets"), None).await {
-                                    Ok(v) => {
-                                        let ids = crate::rpc::asset_ids(&v);
-                                        if let Ok(mut m) = asset_ids.lock() {
-                                            m.insert(client_id.clone(), ids.clone());
-                                        }
-                                        ids
-                                    }
-                                    Err(e) => {
-                                        log::warn!("rpc: couldn't list application {client_id}'s assets: {e:#}");
-                                        // (Not asked again: none, from now on.)
-                                        if let Ok(mut m) = asset_ids.lock() {
-                                            m.insert(client_id.clone(), Default::default());
-                                        }
-                                        Default::default()
-                                    }
-                                },
-                            };
-                            map.extend(ids);
-                        }
+                        // Image URLs become Discord "external assets" (mp:external/…),
+                        // and picture keys the application's asset IDs.
+                        let map = resolve_rpc_assets(&http, client_id, activity, &assets, &asset_ids, &failed).await;
                         out.push(crate::rpc::to_gateway(client_id, &name, activity, &map));
                     }
                     // (Checked under the lock a login's fresh presence takes: a
@@ -1557,6 +1565,29 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         }
                         log::info!("rpc: {} game activit{} in presence", out.len(), if out.len() == 1 { "y" } else { "ies" });
                         p.set_games(out);
+                    }
+                });
+            }
+            Command::CustomActivity(activity) => {
+                use std::sync::atomic::Ordering::SeqCst;
+                let gen = custom_gen.fetch_add(1, SeqCst) + 1;
+                let Some(activity) = activity else {
+                    if let Ok(mut p) = presence.lock() {
+                        p.set_custom_rpc(None);
+                    }
+                    continue;
+                };
+                let (http, presence) = (http.clone(), presence.clone());
+                let (gen_now, assets, asset_ids, failed) = (custom_gen.clone(), rpc_assets.clone(), rpc_asset_ids.clone(), rpc_assets_failed.clone());
+                tokio::spawn(async move {
+                    let client_id = activity["application_id"].as_str().unwrap_or("0").to_string();
+                    let map = resolve_rpc_assets(&http, &client_id, &activity, &assets, &asset_ids, &failed).await;
+                    let out = crate::rpc::custom_to_gateway(&activity, &map);
+                    if let Ok(mut p) = presence.lock() {
+                        if gen_now.load(SeqCst) != gen {
+                            return;
+                        }
+                        p.set_custom_rpc(Some(out));
                     }
                 });
             }
@@ -1584,6 +1615,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::VoiceDisconnect => {
                 toggles = VoiceToggles::default();
+                mic_app = None;
+                mic_app_wanted = None;
                 if let Some(c) = call.take() {
                     c.disconnect();
                 }
@@ -1594,15 +1627,20 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::SoundCloud { share } => {
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: share, http: http.clone() });
             }
+            Command::MusicRichPresence { config } => {
+                let _ = music_presence.send(crate::music_rich_presence::Msg { config, http: http.clone() });
+            }
             Command::HideActivities => {
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                custom_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(mut s) = spotify_now.lock() {
                     *s = None;
                 }
                 // (Before the lock: a track found at this moment is then
                 // dropped, see `soundcloud::run`.)
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: false, http: http.clone() });
+                let _ = music_presence.send(crate::music_rich_presence::Msg { config: None, http: http.clone() });
                 if let Ok(mut p) = presence.lock() {
                     p.hide_activities();
                 }
@@ -1764,6 +1802,27 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let there = gen == call_gen && voice_where.is_some_and(|w| w.1 == channel);
                 if !there || !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
                     log::info!("voice: a soundboard sound for the mic was dropped (another call, no call audio, or too many waiting)");
+                }
+            }
+            Command::VoiceMicApp { gen, channel, app, volume } => {
+                let app = app.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+                mic_app_wanted = app.map(|app| (gen, channel, app, volume));
+                let wanted = mic_app_wanted
+                    .as_ref()
+                    .filter(|(g, c, ..)| *g == call_gen && voice_where.is_some_and(|w| w.1 == *c));
+                let same = match (&mic_app, wanted) {
+                    (Some(running), Some((g, c, app, _))) => running.gen == *g && running.channel == *c && running.app == *app,
+                    _ => false,
+                };
+                if same {
+                    if let (Some(running), Some((_, _, _, volume))) = (mic_app.as_ref(), wanted) {
+                        running.audio.set_volume(*volume);
+                    }
+                } else {
+                    mic_app = None;
+                    if let Some((g, c, app, volume)) = wanted.cloned() {
+                        mic_app = start_mic_app(call.as_ref(), g, c, app, volume, &em);
+                    }
                 }
             }
             Command::VoiceSelfState { mute, deaf } => {
@@ -2236,6 +2295,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::FetchSpotifyPage(src) => spawn_spotify_page(http.plain_client().clone(), src, em.clone()),
+            Command::FetchUsrbg => spawn_usrbg_fetch(http.plain_client().clone(), em.clone()),
             Command::DetectedGame(game) => {
                 if let Ok(mut p) = presence.lock() {
                     p.set_detected(game);
@@ -2253,6 +2313,66 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
         }
     }
+}
+
+/// Resolve an RPC activity's pictures for the gateway: image URLs become
+/// Discord external assets at `/applications/{id}/external-assets` (cached,
+/// and failures aren't asked for again), and asset keys become the
+/// application's asset IDs from `/oauth2/applications/{id}/assets`. Shared by
+/// games' Rich Presence and CustomRPC.
+async fn resolve_rpc_assets(
+    http: &discord::Http,
+    client_id: &str,
+    activity: &serde_json::Value,
+    assets: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    asset_ids: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, String>>>>,
+    failed: &std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+) -> std::collections::HashMap<String, String> {
+    let asked = |u: &String| assets.lock().map(|a| a.contains_key(u)).unwrap_or(true) || failed.lock().map(|f| f.contains(u)).unwrap_or(true);
+    let wanted: Vec<String> = crate::rpc::image_urls(activity).into_iter().filter(|u| !asked(u)).collect();
+    if !wanted.is_empty() {
+        let body = serde_json::json!({ "urls": wanted });
+        let answer = http.request(reqwest::Method::POST, &format!("/applications/{client_id}/external-assets"), Some(body)).await;
+        if let (Ok(v), Ok(mut a)) = (&answer, assets.lock()) {
+            for item in v.as_array().into_iter().flatten() {
+                if let (Some(url), Some(path)) = (item["url"].as_str(), item["external_asset_path"].as_str()) {
+                    a.insert(url.to_string(), format!("mp:{path}"));
+                }
+            }
+        }
+        let resolved = assets.lock().map(|a| a.clone()).unwrap_or_default();
+        if let Ok(mut f) = failed.lock() {
+            f.extend(wanted.into_iter().filter(|u| !resolved.contains_key(u)));
+        }
+    }
+    let mut map = assets.lock().map(|a| a.clone()).unwrap_or_default();
+    // Pictures named by key ("map_forest"): the gateway wants the asset's ID,
+    // from the application's asset list.
+    if crate::rpc::names_asset_keys(activity) {
+        let known = asset_ids.lock().ok().and_then(|m| m.get(client_id).cloned());
+        let ids = match known {
+            Some(ids) => ids,
+            None => match http.request(reqwest::Method::GET, &format!("/oauth2/applications/{client_id}/assets"), None).await {
+                Ok(v) => {
+                    let ids = crate::rpc::asset_ids(&v);
+                    if let Ok(mut m) = asset_ids.lock() {
+                        m.insert(client_id.to_string(), ids.clone());
+                    }
+                    ids
+                }
+                Err(e) => {
+                    log::warn!("rpc: couldn't list application {client_id}'s assets: {e:#}");
+                    // (Not asked again: none, from now on.)
+                    if let Ok(mut m) = asset_ids.lock() {
+                        m.insert(client_id.to_string(), Default::default());
+                    }
+                    Default::default()
+                }
+            },
+        };
+        map.extend(ids);
+    }
+    map
 }
 
 /// Discord's list of detectable games, as Discord's apps ask for it (with
@@ -2492,6 +2612,41 @@ async fn fetch_spotify_page(client: &reqwest::Client, src: &str) -> Result<crate
         return Err(format!("the page answered {status}"));
     }
     crate::ui::spotify_card::parse(&String::from_utf8_lossy(&body))
+}
+
+/// USRBG's banner list is about 6 MB today; a larger answer is refused.
+const USRBG_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Fetch USRBG's public banner list for the USRBG plugin. The plain client
+/// carries no Discord token or headers; only USRBG's documented host is asked.
+pub fn spawn_usrbg_fetch(client: reqwest::Client, em: Emitter) {
+    tokio::spawn(async move {
+        let result = fetch_usrbg(&client).await;
+        em.emit(Event::Usrbg { result });
+    });
+}
+
+async fn fetch_usrbg(client: &reqwest::Client) -> Result<rencord::plugins::usrbg::Data, String> {
+    let url = rencord::plugins::usrbg::API_URL;
+    let mut resp = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("USRBG answered {status}"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+        body.extend_from_slice(&chunk);
+        if body.len() > USRBG_MAX_BYTES {
+            return Err("USRBG's banner list is too large".into());
+        }
+    }
+    let text = String::from_utf8(body).map_err(|_| "USRBG's banner list isn't UTF-8".to_string())?;
+    rencord::plugins::usrbg::Data::parse(&text)
 }
 
 pub fn spawn_wallpaper_fetch(client: reqwest::Client, url: String, backdrop: rencord::theme::Backdrop, view: [f32; 2], em: Emitter) {

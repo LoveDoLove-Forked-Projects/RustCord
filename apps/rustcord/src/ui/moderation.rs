@@ -175,6 +175,7 @@ enum Pick {
     Mention,
     Message,
     AddNote,
+    FakeMessage,
     FriendNickname,
     Volume(f32, bool),
     StreamVolume(f32, bool),
@@ -1102,6 +1103,9 @@ impl RustCord {
                 if !is_me {
                     rows.item(ui, None, "Message", false, Pick::Message);
                     rows.item(ui, None, "Add Note", false, Pick::AddNote);
+                    if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
+                        rows.item(ui, None, "Fake Message", false, Pick::FakeMessage);
+                    }
                     if let Some(label) = nickname_row {
                         rows.item(ui, None, label, false, Pick::FriendNickname);
                     }
@@ -1326,6 +1330,10 @@ impl RustCord {
             Pick::Message => self.open_dm_with(uid, String::new()),
             // The full profile holds the note ("Only visible to you").
             Pick::AddNote => self.open_full_profile(user, Some(g)),
+            Pick::FakeMessage => match self.viewport_channel().or(self.current_channel) {
+                Some(ch) => self.open_fake_modal(ch, Some(user), crate::ui::fake_message_ui::FakeMode::Message),
+                None => self.toast(tr("Open a channel first."), true),
+            },
             Pick::FriendNickname => self.open_friend_nickname(uid),
             Pick::Volume(v, done) => self.set_user_volume(uid, v, done),
             Pick::StreamVolume(v, done) => self.set_watch_volume(uid, v / 100.0, done),

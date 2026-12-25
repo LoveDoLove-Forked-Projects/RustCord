@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ansi;
 mod accounts;
 mod apex;
 mod app;
@@ -8,6 +9,7 @@ mod cache;
 mod clipboard;
 mod i18n;
 mod keybinds;
+mod music_rich_presence;
 mod quest_video;
 mod registry;
 mod release_notes;
@@ -28,6 +30,7 @@ mod audio;
 mod autostart;
 mod backdrop;
 mod backend;
+mod better_sessions;
 mod browser_locale;
 mod compress;
 mod dates;
@@ -53,6 +56,7 @@ mod paths;
 mod presence;
 mod shortcodes;
 mod spellcheck;
+mod hibernate;
 mod highlight;
 mod invites;
 mod hotkey;

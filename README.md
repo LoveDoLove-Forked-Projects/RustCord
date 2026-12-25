@@ -103,11 +103,24 @@ sudo pacman -S webkit2gtk-4.1          # Arch
 
 #### Step 2 — Install RustCord
 
-Download **`RustCord-<version>-linux-x86_64.tar.gz`** from
+**AppImage.** Download **`RustCord-<version>-linux-x86_64.AppImage`** from
+[Releases](https://github.com/VRonGitHub/RustCord/releases/latest) (on ARM64,
+**`RustCord-<version>-linux-aarch64.AppImage`**), make it executable and start it:
+
+```sh
+chmod +x RustCord-<version>-linux-x86_64.AppImage
+./RustCord-<version>-linux-x86_64.AppImage
+```
+
+It uses the system's WebKitGTK 4.1 from step 1 and the system's GStreamer. It doesn't install
+itself in the app menu or update itself: replace the file with a newer release to update. Check
+it first with `sha256sum -c RustCord-<version>-linux-x86_64.AppImage.sha256`.
+
+**Tarball with `install.sh`.** Download **`RustCord-<version>-linux-x86_64.tar.gz`** from
 [Releases](https://github.com/VRonGitHub/RustCord/releases/latest), unpack it and run
-`install.sh`. On ARM64, download **`RustCord-<version>-linux-aarch64.tar.gz`** and use
-`aarch64` in place of `x86_64` below. The script installs RustCord for your account only
-(no root) and adds it to your app menu:
+`install.sh`. On ARM64, use **`RustCord-<version>-linux-aarch64.tar.gz`** and `aarch64` in
+place of `x86_64` below. The script installs RustCord for your account only (no root) and adds
+it to your app menu:
 
 ```sh
 tar -xzf RustCord-<version>-linux-x86_64.tar.gz
@@ -122,6 +135,31 @@ cd RustCord-<version>-linux-x86_64
   ```sh
   sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256
   ```
+
+#### Flatpak (built from this repository)
+
+The Flatpak manifest is `packaging/flatpak/app.rustcord.RustCord.yaml`. It isn't on Flathub yet:
+RustCord's current licence (PolyForm Noncommercial) isn't an open-source licence, and Flathub
+only takes open-source apps. Today it can be built and installed locally, or exported as a
+single-file bundle. Its runtime brings WebKitGTK 4.1 and GStreamer, so step 1 isn't needed.
+
+```sh
+flatpak install --user flathub org.gnome.Platform//50 org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08 org.freedesktop.Sdk.Extension.llvm22//25.08
+flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/app.rustcord.RustCord.yaml
+flatpak run app.rustcord.RustCord
+```
+
+To make a bundle to share:
+
+```sh
+flatpak-builder --user --force-clean --repo=flatpak-repo build-flatpak packaging/flatpak/app.rustcord.RustCord.yaml
+flatpak build-bundle flatpak-repo RustCord-<version>-linux-x86_64.flatpak app.rustcord.RustCord
+```
+
+Like the AppImage, it doesn't update itself (RustCord's updater only replaces the `install.sh`
+copy); a Flatpak installed from a repository is updated by `flatpak update`.
+The build needs flatpak-builder 1.4 or newer, and the internet: it downloads the Rust crates
+`Cargo.lock` names.
 
 #### On Arch: the AUR instead
 
@@ -565,11 +603,13 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
 | TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
 | SendTimestamps | SendTimestamps | Write `HH:MM` in a message and it becomes a live Discord timestamp for today, or tomorrow if the time has passed. |
+| MicSoundboard | (none) | Where Discord's soundboard can't be used, sounds play through your mic. Also plays another application's live audio through your mic (Windows and Linux), with its own volume. |
 | MemberCount | MemberCount | How many people a server has, and how many are online, in its server-list tooltip and at the top of the member list. |
 | PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat. |
 | AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. A button on each attachment renames it or keeps its name. |
 | Unindent | Unindent | Code blocks you send or edit lose the indentation every line shares. |
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
+| FakeMessage | FakeMessage | Fake messages, call logs and incoming-call screens drawn only on this PC: ghost/phone/incoming buttons in the message box, `/fakemessage` and `/fakecall`, and a right-click Fake Message on people. Nothing is sent to Discord. |
 | Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). A setting picks MyMemory and Google Translate instead, which know more slang; the texts you translate are then sent to them. |
 | SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
@@ -592,6 +632,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
 | ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
 | ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
+| USRBG | USRBG | Custom profile banners from the USRBG database for anyone, without Nitro, on profiles and in voice calls (off by default; asks usrbg.is-hardly.online for its public banner list while enabled). |
 | CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
 | CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
 | FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
@@ -623,6 +664,9 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | OnePingPerDM | OnePingPerDM | Play only one notification sound per unread DM or group DM, with optional mention exceptions. |
 | StreamerModeOnStream | StreamerModeOnStream | Automatically enable Streamer Mode while sharing your own screen in a Discord call. |
 | DoNotTrack | (none) | One switch for no activity at all: no game detection, no local Rich Presence connections, nothing shared about what you play or listen to, and no RustCord badge. |
+| BetterSessions | BetterSessions | Enhances the sessions (devices) menu: exact last-used timestamps, custom names saved on your PC, NEW badges for sessions first seen, and optional background checks with a desktop notification for new sessions. |
+| CustomRPC | CustomRPC | A Rich Presence you write yourself: type, application name and ID, lines and links, images, buttons, party size and timestamps, in a grouped settings form. |
+| MusicRichPresence | MusicRichPresence | Shows what you are listening to from Last.fm, ListenBrainz or a self-hosted ListenBrainz-compatible server as your Discord status (Playing or Listening to), with cover art, links and an optional profile button. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
 of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,
@@ -777,6 +821,12 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   title and artist) to find its page and cover. A song is searched for only when its tab's
   title or address shows it's SoundCloud's, so songs from other sites are never sent. No
   account data goes with it
+- Last.fm or ListenBrainz, **only if you turn on** the MusicRichPresence plugin and enter a
+  username: Last.fm needs your own API key, and RustCord then asks ws.audioscrobbler.com what
+  is playing now. ListenBrainz asks api.listenbrainz.org, or the API and instance URLs you set
+  for a self-hosted server, and may ask coverartarchive.org and musicbrainz.org for cover art
+  and links. The service sees your IP address and username, and the plugin's Last.fm API key
+  stays on your PC and is never written to the logs
 - the RustCord registry, **only if you turn on** Settings → Data & Privacy → **Show that I use
   RustCord** (off by default). RustCord then says hello every few minutes with a SHA-256 of
   your user ID, which is what the RustCord badge is made from, and asks about the profiles you
@@ -798,6 +848,10 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   model), which RustCord checks against the SHA-256 built into it.
   The server sees your IP address and which language; messages are translated on your PC and
   never sent.
+- USRBG (usrbg.is-hardly.online), **only while** the USRBG plugin is on: RustCord downloads
+  the public list of USRBG user banners when the plugin starts (and again if it is switched off
+  and on), then loads the banners it shows from the same host. The requests carry no Discord
+  token or account data, but the host sees your IP address and which banners are drawn.
 
 </details>
 

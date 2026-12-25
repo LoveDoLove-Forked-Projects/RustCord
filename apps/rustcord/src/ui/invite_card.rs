@@ -110,7 +110,7 @@ pub(super) fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option
         Some(h) => {
             let ext = if h.starts_with("a_") { "gif" } else { "png" };
             let url = format!("https://cdn.discordapp.com/icons/{guild}/{h}.{ext}?size=128");
-            egui::Image::new(super::anim(&url)).rounding(rounding).paint_at(ui, rect);
+            egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(rounding).paint_at(ui, rect);
         }
         None => {
             ui.painter().rect_filled(rect, rounding, t.accent);
@@ -500,7 +500,7 @@ impl RustCord {
         egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), banner.size())).rounding(top).paint_at(ui, banner);
         if has("DISCOVERABLE") {
             if let Some(url) = p.banner_url() {
-                super::paint_cover(ui, banner, &url, top);
+                super::paint_cover(ui, banner, &super::chat_anim(ui, banner, &url), top);
             }
         }
         // Icon: 64 px in a 70 px frame of the card's colour, over the edge.

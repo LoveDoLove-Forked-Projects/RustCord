@@ -32,22 +32,23 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.57",
-    date: (2026, 12, 24),
+    version: "0.4.58",
+    date: (2026, 12, 25),
     sections: &[
         Section {
             kind: Kind::New,
             changes: &[
-                ("Direct messages in groups.", "The PinDMs plugin sorts your chats into groups with names and colours."),
-                ("Webhooks.", "Create and manage them in a channel's settings, under Integrations."),
-                ("22 more plugins.", "They're in Settings → Rencord Plugins."),
+                ("Game Mode.", "A blank window or one chat as plain text while a game is open. Turn it on in Settings → System."),
+                ("Select text across messages.", "Drag over several messages to copy them."),
+                ("A new Forward window.", "Recent chats first, with server icons and a preview of the picture."),
+                ("Five more plugins.", "CustomRPC, MusicRichPresence, BetterSessions, USRBG and FakeMessage, in Settings → Rencord Plugins."),
+                ("An app's sound through your microphone.", "In the settings of the MicSoundboard plugin. Not on macOS."),
             ],
         },
         Section {
             kind: Kind::Fixed,
             changes: &[
-                ("Screen shares stay in sync.", "Sound and picture no longer drift apart."),
-                ("Videos play at their real speed.", ""),
+                ("Direct messages keep the right person.", "A chat no longer turns into one with yourself."),
             ],
         },
     ],

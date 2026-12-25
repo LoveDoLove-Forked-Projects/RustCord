@@ -70,6 +70,8 @@ struct Tile {
     /// A stream you watch, playing in this tile: whether it's muted for you
     /// (its Options and Mute buttons).
     stream_muted: Option<bool>,
+    /// USRBG banner behind the person's tile, when the plugin supplies one.
+    background: Option<String>,
 }
 
 /// What a tile's own buttons asked for.
@@ -97,6 +99,7 @@ fn tiles_of(person: Tile, live: bool) -> impl Iterator<Item = Tile> {
         ringing: person.ringing,
         beside: false,
         stream_muted: None,
+        background: None,
     });
     std::iter::once(person).chain(stream)
 }
@@ -560,7 +563,8 @@ impl RustCord {
                 let live = !ringing && if me_tile { self.go_live.as_ref().is_some_and(|g| g.channel == channel) } else { flags.streaming || self.watching.iter().any(|w| w.channel == channel && w.streamer == id) };
                 let speaking = !ringing && self.is_speaking(id);
                 let person = Rc::new(Person { user, name, color, color2 });
-                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, beside: false, stream_muted: None }, live)
+                let background = self.usrbg_voice_background(id);
+                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, beside: false, stream_muted: None, background }, live)
             })
             .collect()
     }
@@ -1254,6 +1258,9 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
             p.rect_filled(rect, r, person.color);
         }
     }
+    if let Some(url) = &tile.background {
+        paint_cover(ui, rect, &super::anim(url), Rounding::same(r));
+    }
     if let Some(url) = &tile.stream_preview {
         paint_cover(ui, rect, url, Rounding::same(r));
         p.rect_filled(rect, r, Color32::from_black_alpha(95));
@@ -1399,7 +1406,7 @@ mod tests {
     #[test]
     fn a_live_person_has_a_camera_tile_and_a_stream_tile() {
         let person = Rc::new(Person { user: None, name: "a".into(), color: Color32::BLACK, color2: None });
-        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, beside: false, stream_muted: None };
+        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, beside: false, stream_muted: None, background: None };
         assert_eq!(tiles_of(tile(), false).count(), 1);
         let tiles: Vec<Tile> = tiles_of(tile(), true).collect();
         assert_eq!(tiles.iter().map(|t| t.screen).collect::<Vec<_>>(), [false, true]);

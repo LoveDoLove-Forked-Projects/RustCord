@@ -47,6 +47,7 @@ mod echo;
 mod health;
 mod jitter;
 mod mic;
+mod mic_app;
 mod mic_sound;
 mod mixer;
 mod presentation;
@@ -89,6 +90,7 @@ use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
 pub use audio::call_input_level_db;
+pub use mic_app::AppAudio;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use regions::{RegionLatency, RegionServers, rank_regions};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
@@ -271,6 +273,11 @@ impl Shared {
             audio.set_ready(ready);
         }
     }
+    /// Queue live application audio (mono 48 kHz) for the outgoing voice; dropped while the
+    /// call isn't capturing.
+    fn push_mic_samples(&self, samples: &[f32]) -> usize {
+        self.lock_audio().as_ref().map_or(0, |audio| audio.push_mic_samples(samples))
+    }
     /// Stop the media loop and close the devices. Idempotent.
     fn stop(&self) {
         drop(self.lock_controls().take());
@@ -327,6 +334,16 @@ impl VoiceHandle {
             .lock_audio()
             .as_ref()
             .is_some_and(|audio| audio.play_mic_sound(sound))
+    }
+
+    /// Capture another application's live playback (named as [`stream_audio_apps`] lists it)
+    /// and mix it into your outgoing voice (RustCord's MicSoundboard plugin), mixed with the
+    /// microphone and soundboard sounds at `volume` (`0.0..=2.0`, 1.0 unchanged). The sound
+    /// goes out after the send gate like a mic sound, and nothing is sent while you are muted
+    /// or deafened. Linux only; elsewhere, or when the sound server can't be reached, returns
+    /// a short user-facing error. Dropping the returned handle stops the capture.
+    pub fn start_app_audio(&self, app: &str, volume: f32) -> Result<AppAudio, String> {
+        mic_app::start(self.shared.clone(), app, volume)
     }
 
     /// Stop playback; while deafened nothing is sent either. Undeafening restores the

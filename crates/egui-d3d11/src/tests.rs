@@ -11,9 +11,13 @@ fn bytes(blob: &ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
 }
 
+fn source() -> String {
+    include_str!("shader.hlsl").replace("\r\n", "\n")
+}
+
 /// `entry` of shader.hlsl, compiled for `target`.
 fn compiled(entry: PCSTR, target: PCSTR) -> Vec<u8> {
-    let source = include_str!("shader.hlsl").replace("\r\n", "\n");
+    let source = source();
     let flags = D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_WARNINGS_ARE_ERRORS;
     let strip = D3DCOMPILER_STRIP_REFLECTION_DATA.0 | D3DCOMPILER_STRIP_DEBUG_INFO.0 | D3DCOMPILER_STRIP_TEST_BLOBS.0;
     let (mut code, mut errors) = (None, None);
@@ -29,18 +33,22 @@ fn compiled(entry: PCSTR, target: PCSTR) -> Vec<u8> {
     }
 }
 
-/// The compiled shaders are what shader.hlsl says.
+/// shader.hlsl compiles, and is what the compiled shaders were made from. (What
+/// comes out of it may differ a little from one Windows to the next.)
 #[test]
 fn shaders() {
     let vertex = compiled(s!("vertex"), s!("vs_4_0"));
     let pixel = compiled(s!("pixel"), s!("ps_4_0"));
+    // (FNV-1a.)
+    let sum = source().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
     if std::env::var_os("RUSTCORD_WRITE_SHADERS").is_some() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         std::fs::write(src.join("vertex.cso"), &vertex).unwrap();
         std::fs::write(src.join("pixel.cso"), &pixel).unwrap();
+        std::fs::write(src.join("shader.sum"), format!("{sum:016x}\n")).unwrap();
         return;
     }
-    assert!(vertex == VERTEX_SHADER && pixel == PIXEL_SHADER, "shader.hlsl changed: compile it again as it says at its top");
+    assert_eq!(format!("{sum:016x}"), include_str!("shader.sum").trim(), "shader.hlsl changed: compile it again as it says at its top");
 }
 
 /// A surface on a window nobody sees.

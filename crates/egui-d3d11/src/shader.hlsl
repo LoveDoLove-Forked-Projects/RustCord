@@ -5,7 +5,7 @@
 // RustCord ships them compiled (vertex.cso, pixel.cso). After a change:
 //     set RUSTCORD_WRITE_SHADERS=1
 //     cargo test -p egui-d3d11
-// A test fails while the compiled ones don't match this file.
+// A test fails while they weren't made from this file (shader.sum tells).
 
 // Changes with every frame.
 cbuffer Frame : register(b0) {

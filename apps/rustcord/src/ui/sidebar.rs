@@ -684,7 +684,7 @@ fn channel_row_ex(ui: &mut Ui, id: egui::Id, t: &Theme, selected: bool, unread: 
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit, mut chat) = (false, false, false);
-    let hovered = ui.rect_contains_pointer(r);
+    let hovered = eframe::pointer_over(ui, r);
     if buttons > 0 && (hovered || selected || ui.memory(|m| m.focused().is_some_and(|f| (0..3).any(|i| f == resp.id.with(("chan_btn", i)))))) {
         // Discord: 16 px icons, the gear 8 px in from the right, 4 px apart.
         let mut x = inner.right() - 16.0;
@@ -757,7 +757,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     } else {
         crate::style::medium(16.0)
     };
-    let show_buttons = right.buttons > 0 && (selected || ui.rect_contains_pointer(rect));
+    let show_buttons = right.buttons > 0 && (selected || eframe::pointer_over(ui, rect));
     let mentions = if show_buttons { 0 } else { mentions };
     // Discord shows the user count only where nothing else sits.
     let users = right.users.filter(|_| !show_buttons && mentions == 0 && !selected).map(|(n, limit)| UserLimitPill::new(ui, t, n, limit));
@@ -964,7 +964,7 @@ impl RustCord {
         if self.rencord.enabled(ID).is_some_and(|e| e.settings.bool(HIDE_MESSAGE_REQUESTS)) {
             return 0;
         }
-        self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
+        self.store.message_requests() as u32
     }
 
     /// Rencord's ServerListIndicators: the lines under Home.
@@ -2788,7 +2788,7 @@ impl RustCord {
                             if let Some((tag, color)) = self.staff_tag(Some(gid), Some(*id), uid, &[]) {
                                 let center = pos2(right - 8.0, r.center().y);
                                 ui.painter().text(center, Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), color);
-                                if ui.rect_contains_pointer(Rect::from_center_size(center, vec2(16.0, 16.0))) {
+                                if eframe::pointer_over(ui, Rect::from_center_size(center, vec2(16.0, 16.0))) {
                                     vresp.clone().on_hover_text(tag);
                                 }
                                 right -= 20.0;
@@ -3111,7 +3111,7 @@ impl RustCord {
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
             let close_slot = Rect::from_center_size(pos2(inner.right() - 16.0, inner.center().y), vec2(24.0, 24.0));
-            let closable = mentions == 0 && (ui.rect_contains_pointer(rect) || selected);
+            let closable = mentions == 0 && (eframe::pointer_over(ui, rect) || selected);
             if wave {
                 let b = Rect::from_min_size(pos2(inner.right() - 5.0 - wave_w, inner.center().y - 16.0), vec2(wave_w, 32.0));
                 let br = ui.interact(b, egui::Id::new(("dm_wave", id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

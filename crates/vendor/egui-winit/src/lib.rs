@@ -191,6 +191,11 @@ impl State {
         self.clipboard.set(text);
     }
 
+    /// RustCord: where the pointer is in the window, in points.
+    pub fn pointer_pos(&self) -> Option<egui::Pos2> {
+        self.pointer_pos_in_points
+    }
+
     /// Returns [`false`] or the last value that [`Window::set_ime_allowed()`] was called with, used for debouncing.
     pub fn allow_ime(&self) -> bool {
         self.allow_ime
@@ -582,6 +587,9 @@ impl State {
                     force: None,
                 });
             }
+        } else if let Some(egui::Event::PointerMoved(last)) = self.egui_input.events.last_mut() {
+            // RustCord: only the last of several moves in a row counts.
+            *last = pos_in_points;
         } else {
             self.egui_input
                 .events
@@ -834,8 +842,20 @@ impl State {
         if let Some(ime) = ime {
             let pixels_per_point = pixels_per_point(&self.egui_ctx, window);
             let ime_rect_px = pixels_per_point * ime.rect;
+            // RustCord: the pointer's moves and the wheel say nothing about
+            // the text box; Windows takes a while to be told of its place.
             if self.ime_rect_px != Some(ime_rect_px)
-                || self.egui_ctx.input(|i| !i.events.is_empty())
+                || self.egui_ctx.input(|i| {
+                    i.events.iter().any(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::PointerMoved(_)
+                                | egui::Event::MouseMoved(_)
+                                | egui::Event::MouseWheel { .. }
+                                | egui::Event::PointerGone
+                        )
+                    })
+                })
             {
                 self.ime_rect_px = Some(ime_rect_px);
                 crate::profile_scope!("set_ime_cursor_area");

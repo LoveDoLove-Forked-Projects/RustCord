@@ -426,7 +426,7 @@ impl RustCord {
                 ui.painter().rect_filled(r, 0.0, Color32::BLACK);
                 let video = crate::golive::fit(r, tex.size_vec2().x, tex.size_vec2().y);
                 egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
-                if ui.rect_contains_pointer(r) {
+                if eframe::pointer_over(ui, r) {
                     ui.painter().text(egui::pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), egui::FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
                 }
                 leave |= resp.double_clicked();

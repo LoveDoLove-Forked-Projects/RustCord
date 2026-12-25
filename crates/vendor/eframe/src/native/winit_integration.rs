@@ -70,6 +70,14 @@ pub trait WinitApp {
 
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId>;
 
+    /// RustCord: the app wants a frame of this viewport then.
+    fn repaint_requested(&mut self, _id: ViewportId, _when: Instant) {}
+
+    /// RustCord: until when a move of the pointer is nothing to wake up for.
+    fn quiet_until(&self) -> Option<Instant> {
+        None
+    }
+
     fn save_and_destroy(&mut self);
 
     fn run_ui_and_paint(

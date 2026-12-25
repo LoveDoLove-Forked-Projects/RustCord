@@ -2811,7 +2811,7 @@ impl RustCord {
             let b = Rect::from_min_size(pos2(x0, s.bottom() + 24.0), vec2(232.0, 40.0));
             let resp = ui.interact(b, egui::Id::new(("wave_button", ch.0)), Sense::click());
             let resp = if busy { resp } else { resp.on_hover_cursor(CursorIcon::PointingHand) };
-            let sticker_hover = ui.rect_contains_pointer(s);
+            let sticker_hover = eframe::pointer_over(ui, s);
             super::expression::paint_sticker(ui, s, WAVE_STICKER, 3, sticker_anim == 0 || (sticker_anim == 1 && sticker_hover), None);
             let fill = if busy { t.accent.gamma_multiply(0.5) } else if resp.hovered() { t.accent_hover() } else { t.accent };
             ui.painter().rect(b, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
@@ -3139,7 +3139,7 @@ impl RustCord {
         // pointer is over the chat. The style is put back for the messages.
         let list_style = ui.style().clone();
         {
-            let hovered = ui.rect_contains_pointer(ui.max_rect());
+            let hovered = eframe::pointer_over(ui, ui.max_rect());
             let thumb = t.scrollbar_thumb();
             let style = ui.style_mut();
             style.spacing.scroll = egui::style::ScrollStyle { bar_width: 8.0, handle_min_length: 40.0, bar_inner_margin: 4.0, bar_outer_margin: 4.0, ..egui::style::ScrollStyle::solid() };
@@ -3669,7 +3669,7 @@ impl RustCord {
             let [rest, hover, pressed] = t.accent_fills();
             let fill = if resp.is_pointer_button_down_on() {
                 pressed
-            } else if ui.rect_contains_pointer(b) {
+            } else if eframe::pointer_over(ui, b) {
                 hover
             } else {
                 rest
@@ -3907,7 +3907,7 @@ impl RustCord {
 
         // --shadow-low and --border-muted, --shadow-medium and
         // --border-subtle while the pointer is on it.
-        let over = ui.rect_contains_pointer(bar);
+        let over = eframe::pointer_over(ui, bar);
         let (offset, blur, alpha) = if over { (4.0, 8.0, 41) } else { (1.0, 4.0, 36) };
         let shadow = egui::epaint::Shadow { offset: vec2(0.0, offset), blur, spread: 0.0, color: Color32::from_black_alpha(alpha) };
         ui.painter().add(shadow.as_shape(bar, 8.0));
@@ -4449,7 +4449,7 @@ impl RustCord {
         let t = &self.theme;
         super::note_video(ui, video, url);
         let button = Rect::from_min_size(pos2(video.right() - 4.0 - 32.0, video.top() + 4.0), vec2(32.0, 32.0));
-        if video.width() < 80.0 || !ui.rect_contains_pointer(video) {
+        if video.width() < 80.0 || !eframe::pointer_over(ui, video) {
             return;
         }
         let r = ui.interact(button, ui.id().with(("video_save", url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -5150,7 +5150,7 @@ impl RustCord {
                         };
                         // Like Discord: clicking the quoted line jumps to the original
                         // (and flashes it); the text brightens on hover.
-                        let hovered = ui.rect_contains_pointer(ui.available_rect_before_wrap().with_max_y(ui.cursor().top() + 20.0));
+                        let hovered = eframe::pointer_over(ui, ui.available_rect_before_wrap().with_max_y(ui.cursor().top() + 20.0));
                         let quote_color = if hovered { t.header_primary } else { t.text_normal };
                         // (Not selectable: a selectable label takes the press as the
                         // start of a text selection, and the slightest movement as a
@@ -5372,7 +5372,7 @@ impl RustCord {
             && if on_toolbar {
                 prev_toolbar.is_some_and(|(id, _)| id == m.id)
             } else {
-                ui.rect_contains_pointer(rect)
+                eframe::pointer_over(ui, rect)
             };
         // Focused with the keyboard: Discord draws it as hovered, ringed.
         let focused = self.msg_focus.on(m);
@@ -5909,7 +5909,7 @@ impl RustCord {
                 // the pointer is over the row.
                 let row_id = egui::Id::new(("reactions_row", m.id.0));
                 let was: Option<Rect> = ui.ctx().data(|d| d.get_temp(row_id));
-                if was.is_some_and(|r| ui.rect_contains_pointer(r.expand(2.0))) && self.context_menu.is_none() && self.can_add_reactions(m.channel_id) {
+                if was.is_some_and(|r| eframe::pointer_over(ui, r.expand(2.0))) && self.context_menu.is_none() && self.can_add_reactions(m.channel_id) {
                     let (r, b) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::click());
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
                     if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Add Reaction")).clicked() {

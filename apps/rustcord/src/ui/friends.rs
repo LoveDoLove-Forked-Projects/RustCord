@@ -566,7 +566,7 @@ impl RustCord {
             return (None, false);
         }
         // Hovering the action buttons still counts as hovering the row.
-        let hovered = ui.rect_contains_pointer(rect);
+        let hovered = eframe::pointer_over(ui, rect);
         if hovered {
             ui.painter().rect_filled(rect, 8.0, t.bg_hover);
         } else if !prev_hovered {
@@ -1336,7 +1336,7 @@ impl RustCord {
                     let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty());
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let hovered = ui.rect_contains_pointer(rect);
+                    let hovered = eframe::pointer_over(ui, rect);
                     if self.request_preview == Some(c.id) {
                         ui.painter().rect_filled(rect, 8.0, t.bg_selected);
                     } else if hovered {

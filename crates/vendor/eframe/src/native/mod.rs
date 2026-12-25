@@ -1,6 +1,7 @@
 mod app_icon;
 mod epi_integration;
 mod event_loop_context;
+mod pointer;
 pub mod run;
 
 /// File storage which can be used by native backends.
@@ -13,7 +14,15 @@ pub(crate) mod winit_integration;
 mod glow_integration;
 
 #[cfg(feature = "glow")]
-pub use glow_integration::DISPLAY_HZ;
+mod graphics;
+
+#[cfg(feature = "glow")]
+pub use {
+    glow_integration::DISPLAY_HZ,
+    graphics::{graphics, OPENGL},
+};
+
+pub use pointer::pointer_over;
 
 #[cfg(feature = "wgpu")]
 mod wgpu_integration;

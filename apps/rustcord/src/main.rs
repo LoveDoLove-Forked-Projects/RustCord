@@ -183,6 +183,9 @@ fn main() -> eframe::Result<()> {
         viewport.with_transparent(clear)
     };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    if std::env::args().any(|a| a == app::OPENGL) {
+        eframe::OPENGL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames as on a 200 Hz
     // screen, whatever screen the (test) window is on.
     if let Some(hz) = diagnostics::dev_var("RUSTCORD_DEV_DISPLAY_HZ").ok().and_then(|v| v.parse().ok()) {
@@ -194,6 +197,7 @@ fn main() -> eframe::Result<()> {
         eframe::egui_glow::painter::CPU_SHAPES.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    let started = std::time::Instant::now();
     let result = eframe::run_native(
         "RustCord",
         options,
@@ -213,6 +217,16 @@ fn main() -> eframe::Result<()> {
     match &result {
         Ok(()) => log::info!("RustCord exited normally (window closed)"),
         Err(e) => log::error!("RustCord exited with an error: {e}"),
+    }
+    // The graphics driver was updated or restarted: a new RustCord starts with
+    // the new one. Twice in a minute, and OpenGL gets to try.
+    if matches!(result, Err(eframe::Error::GraphicsCardLost)) {
+        let again = started.elapsed() < std::time::Duration::from_secs(60);
+        let more: &[&str] = if again { &[app::OPENGL] } else { &[] };
+        match std::env::current_exe().and_then(|exe| app::start_successor(exe, more)) {
+            Ok(()) => return Ok(()),
+            Err(e) => log::error!("couldn't start again: {e}"),
+        }
     }
     result
 }

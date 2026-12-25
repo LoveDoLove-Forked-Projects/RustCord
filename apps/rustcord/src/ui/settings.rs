@@ -3146,7 +3146,7 @@ impl RustCord {
                 // Under the pointer, a × on the last key's corner takes
                 // the shortcut away.
                 let at = Rect::from_center_size(area.right_top(), egui::Vec2::splat(16.0));
-                if ui.rect_contains_pointer(area.union(at)) {
+                if eframe::pointer_over(ui, area.union(at)) {
                     let r = ui.interact(at, ui.id().with(("keybind_remove", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove Keybind"));
                     ui.painter().circle_filled(at.center(), 8.0, if r.hovered() { t.danger } else { t.interactive_normal });
                     let c = if r.hovered() { Color32::WHITE } else { t.bg_primary };

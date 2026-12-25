@@ -6,7 +6,9 @@
 //!
 //! All animations share one clock that redraws at most [`TICK_MS`] apart:
 //! letting each GIF ask for redraws at its own frame times made the window
-//! redraw 100+ times a second with a few on screen.
+//! redraw 100+ times a second with a few on screen. And between two frames
+//! that anything else needs, only their pictures change: see
+//! [`show_pictures`].
 
 use eframe::egui::{
     self,
@@ -618,6 +620,32 @@ impl Clip {
         }
     }
 
+    /// The frame `now` ms into the clip, and when it needs the next one, when
+    /// it is `t` ms on the shared clock: moved onto a grid of [`TICK_MS`] so
+    /// that every animation on screen asks for the *same* moment, and any
+    /// number of them costs ≤ 30 redraws a second.
+    fn frame_at(&self, now: u64, t: u64) -> (usize, u64) {
+        let idx = self.ends_ms.partition_point(|&end| end <= now).min(self.len() - 1);
+        let due = t + self.ends_ms[idx].saturating_sub(now);
+        let mut tick = due.div_ceil(TICK_MS) * TICK_MS;
+        if tick < t + TICK_MS / 3 {
+            tick += TICK_MS; // just drawn for something else: don't add an extra frame
+        }
+        (idx, tick)
+    }
+
+    /// The frame to show `t` ms on the shared clock, and when it needs the
+    /// next one, if it moves.
+    fn at(&self, t: u64) -> (usize, Option<u64>) {
+        match self.ends_ms.last() {
+            Some(&total) if self.len() > 1 && total > 0 => {
+                let (idx, next) = self.frame_at(t % total, t);
+                (idx, Some(next))
+            }
+            _ => (0, None),
+        }
+    }
+
     fn byte_size(&self) -> usize {
         self.frames.iter().map(|f| f.pixels.len() * 4).sum::<usize>() + self.packed.byte_size()
     }
@@ -766,6 +794,64 @@ fn clip_source(key: &str) -> &str {
     }
 }
 
+/// What the frame on screen shows of the clips that play on the shared clock.
+#[derive(Default)]
+struct Playing {
+    /// Their keys (see [`clip_key`]).
+    clips: Vec<String>,
+    /// When one of them needs its next picture, in ms of egui's time.
+    due: Option<u64>,
+}
+
+static PLAYING: Mutex<Playing> = Mutex::new(Playing { clips: Vec::new(), due: None });
+
+fn playing() -> std::sync::MutexGuard<'static, Playing> {
+    PLAYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The main window's next frame is about to be made: what plays in it will
+/// say so again.
+pub fn new_frame() {
+    *playing() = Playing::default();
+}
+
+/// When a clip on screen needs its next picture, in egui's time.
+pub fn next_picture() -> Option<f64> {
+    playing().due.map(|ms| ms as f64 / 1000.0)
+}
+
+/// Shows each clip on screen's picture for this moment (in egui's time), in
+/// the texture the clip has. Laying out the whole window again for it, thirty
+/// times a second, was most of what RustCord did while a GIF or an animated
+/// emoji was in view.
+pub fn show_pictures(ctx: &egui::Context, time: f64) {
+    let Some(loader) = LOADER.get() else { return };
+    let mut playing = playing();
+    // (Never before it is due, however the times were rounded.)
+    let t = ((time * 1000.0) as u64).max(playing.due.unwrap_or(0));
+    let mut due = None;
+    for key in &playing.clips {
+        let clip = match loader.clips.lock().ok().and_then(|mut clips| match clips.get_mut(key) {
+            Some(State::Ready(clip, played)) => {
+                *played = Instant::now();
+                Some(clip.clone())
+            }
+            _ => None,
+        }) {
+            Some(clip) => clip,
+            // Let go meanwhile: the UI shows its still, then has it back.
+            None => {
+                ctx.request_repaint();
+                continue;
+            }
+        };
+        let (idx, next) = clip.at(t);
+        crate::net_images::show_picture(key, idx, || clip.image(idx));
+        due = due.into_iter().chain(next).min();
+    }
+    playing.due = due;
+}
+
 /// The clip could not be decoded (a codec Windows doesn't have, a broken file).
 pub fn failed(url: &str) -> bool {
     let Some(loader) = LOADER.get() else { return false };
@@ -872,26 +958,24 @@ fn frame_of(ctx: &egui::Context, url: &str, playing: bool, own_clock: Option<(u6
         return Some(format!("{url}{FRAME_TAG}0"));
     }
     let t = (ctx.input(|i| i.time) * 1000.0) as u64;
-    let now = match own_clock {
-        Some((at, true)) => at % total,
+    let (idx, tick) = match own_clock {
         // Played through: its last frame, and nothing more to wake for.
         Some((at, false)) if at >= total => return Some(format!("{url}{FRAME_TAG}{}", clip.len() - 1)),
-        Some((at, false)) => at,
-        None => t % total,
+        Some((at, _)) => clip.frame_at(at % total, t),
+        None => clip.frame_at(t % total, t),
     };
-    let idx = clip.ends_ms.partition_point(|&end| end <= now).min(clip.len() - 1);
-    // The shared clock: the next redraw this clip needs, moved onto a global
-    // 33 ms grid so every animation on screen asks for the *same* moment —
-    // any number of them then costs ≤ 30 redraws a second.
-    let due = t + clip.ends_ms[idx].saturating_sub(now);
-    let mut tick = due.div_ceil(TICK_MS) * TICK_MS;
-    if tick < t + TICK_MS / 3 {
-        tick += TICK_MS; // woke a little early: don't add an extra frame
+    if own_clock.is_none() && CTX.get() == Some(ctx) {
+        let mut playing = self::playing();
+        if !playing.clips.iter().any(|c| c == url) {
+            playing.clips.push(url.to_string());
+        }
+        playing.due = Some(playing.due.map_or(tick, |due| due.min(tick)));
+    } else {
+        // egui wakes one predicted frame *before* any delay it's given (to not
+        // overshoot); without adding it back, 33 ms became ~17 ms (60 fps).
+        let early = ctx.input(|i| i.predicted_dt).max(0.0) as f64;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((tick - t) as f64 / 1000.0 + early));
     }
-    // egui wakes one predicted frame *before* any delay it's given (to not
-    // overshoot); without adding it back, 33 ms became ~17 ms (60 fps).
-    let early = ctx.input(|i| i.predicted_dt).max(0.0) as f64;
-    ctx.request_repaint_after(std::time::Duration::from_secs_f64((tick - t) as f64 / 1000.0 + early));
     Some(format!("{url}{FRAME_TAG}{idx}"))
 }
 

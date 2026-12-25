@@ -405,7 +405,7 @@ impl RustCord {
     fn embed_suppress(&self, ui: &mut Ui, m: &Message, idx: usize, r: Rect, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
         let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
-        if ui.rect_contains_pointer(r.union(x)) && self.context_menu.is_none() {
+        if eframe::pointer_over(ui, r.union(x)) && self.context_menu.is_none() {
             let b = ui.interact(x, ui.id().with(("embed_suppress", m.id.0, idx)), Sense::click());
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
             if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove all embeds")).clicked() {
@@ -706,7 +706,7 @@ impl RustCord {
         let seeking = ui.ctx().is_being_dragged(seek_id);
         // A slider being dragged keeps the controls up, even with the pointer off the video.
         let sliding = seeking || ui.ctx().is_being_dragged(id.with("volume"));
-        if ui.rect_contains_pointer(rect) || !st.playing || sliding {
+        if eframe::pointer_over(ui, rect) || !st.playing || sliding {
             painter.rect_filled(bar, Rounding { sw: rounding, se: rounding, nw: 0.0, ne: 0.0 }, Color32::from_black_alpha(153));
             // 32 px buttons with white 24 px icons: play at the far left,
             // volume and full screen at the far right.
@@ -736,7 +736,7 @@ impl RustCord {
                 actions.push(UiAction::VideoMute);
             }
             let button = Rect::from_center_size(c, vec2(32.0, 32.0));
-            let on = ui.rect_contains_pointer(button);
+            let on = eframe::pointer_over(ui, button);
             if let Some((volume, done)) = media_volume_slider(ui, &painter, id, button, on, if p.muted { 0.0 } else { p.volume }, self.theme.accent, false) {
                 actions.push(UiAction::VideoVolume { volume, done });
             }
@@ -1751,7 +1751,7 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
     let shown_id = id.with("volume_shown");
     let now = ui.input(|i| i.time);
     let dragging = ui.ctx().is_being_dragged(slider_id);
-    let pointer_on = button_on || ui.rect_contains_pointer(pill.expand(6.0)) || dragging;
+    let pointer_on = button_on || eframe::pointer_over(ui, pill.expand(6.0)) || dragging;
     let last_on: Option<f64> = ui.ctx().data(|d| d.get_temp(shown_id));
     if pointer_on {
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, now));

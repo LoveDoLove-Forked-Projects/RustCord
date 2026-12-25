@@ -1418,7 +1418,7 @@ impl RustCord {
         if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
             w.pan = pan;
         }
-        let hovered = ui.rect_contains_pointer(rect);
+        let hovered = eframe::pointer_over(ui, rect);
         let p = ui.painter_at(rect.expand(3.0));
         p.rect_filled(rect, 12.0, Color32::BLACK);
         let (video, uv) = stream_view(rect, size.0 as f32, size.1 as f32, cover, zoom, pan);
@@ -1696,7 +1696,7 @@ impl RustCord {
                 let (video, uv) = stream_view(r, size.0 as f32, size.1 as f32, cover, zoom, pan);
                 egui::Image::new((tex.id(), video.size())).uv(uv).paint_at(ui, video);
             }
-            if ui.rect_contains_pointer(r) {
+            if eframe::pointer_over(ui, r) {
                 ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
             }
             leave |= resp.double_clicked();

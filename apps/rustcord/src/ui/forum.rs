@@ -1081,7 +1081,7 @@ impl RustCord {
                             paint_add_media(ui, t, r, resp.hovered());
                             // The buttons go over the files beside theirs.
                             let bar = |tile: &Rect| Rect::from_min_size(pos2(tile.right() + 19.0 - 78.0, tile.top() - 6.0), vec2(78.0, 24.0));
-                            let over = |r: Rect| ui.rect_contains_pointer(r);
+                            let over = |r: Rect| eframe::pointer_over(ui, r);
                             // (Moving onto a file's buttons keeps them, over its neighbour too.)
                             let seen = egui::Id::new("forum_media_hover");
                             let hovered = ui

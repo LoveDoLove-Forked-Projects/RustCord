@@ -587,13 +587,22 @@ impl State {
                     force: None,
                 });
             }
-        } else if let Some(egui::Event::PointerMoved(last)) = self.egui_input.events.last_mut() {
-            // RustCord: only the last of several moves in a row counts.
-            *last = pos_in_points;
         } else {
-            self.egui_input
+            // RustCord: only the last of several moves in a row counts, but
+            // for one with a button held: the furthest tells a drag from a
+            // click.
+            let input = &mut self.egui_input;
+            let held = input
                 .events
-                .push(egui::Event::PointerMoved(pos_in_points));
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerButton { .. }))
+                || self
+                    .egui_ctx
+                    .input_for(input.viewport_id, |i| i.pointer.any_down());
+            match input.events.last_mut() {
+                Some(egui::Event::PointerMoved(last)) if !held => *last = pos_in_points,
+                _ => input.events.push(egui::Event::PointerMoved(pos_in_points)),
+            }
         }
     }
 

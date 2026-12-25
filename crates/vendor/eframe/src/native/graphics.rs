@@ -526,8 +526,8 @@ impl Painter {
         }
     }
 
-    /// Draws a window's whole picture. (OpenGL draws on the window that was
-    /// last made current.)
+    /// Draws a window's whole picture. False if the driver couldn't. (OpenGL
+    /// draws on the window that was last made current.)
     pub fn paint(
         &mut self,
         surface: &mut Surface,
@@ -536,13 +536,14 @@ impl Painter {
         background: [f32; 4],
         clipped_primitives: &[egui::ClippedPrimitive],
         textures: &egui::TexturesDelta,
-    ) {
+    ) -> bool {
         crate::profile_function!();
         self.set_textures(&textures.set);
-        match (&mut *self, surface) {
+        let painted = match (&mut *self, surface) {
             (Self::Gl(painter), _) => {
                 painter.clear(size, background);
                 painter.paint_primitives(size, pixels_per_point, clipped_primitives);
+                true
             }
             #[cfg(target_os = "windows")]
             (Self::D3d11(painter), Surface::D3d11(surface)) => painter.paint(
@@ -553,9 +554,10 @@ impl Painter {
                 clipped_primitives,
             ),
             #[cfg(target_os = "windows")]
-            _ => {}
-        }
+            _ => true,
+        };
         self.free_textures(&textures.free);
+        painted
     }
 
     /// Draws what [`Self::paint`] drew last on this window again, after these
@@ -569,21 +571,22 @@ impl Painter {
         background: [f32; 4],
         textures: &egui::TexturesDelta,
         clipped_primitives: impl FnOnce() -> Vec<egui::ClippedPrimitive>,
-    ) {
+    ) -> bool {
         crate::profile_function!();
         self.set_textures(&textures.set);
-        let again = match (&mut *self, &mut *surface) {
+        let mut painted = match (&mut *self, &mut *surface) {
             #[cfg(target_os = "windows")]
             (Self::D3d11(painter), Surface::D3d11(surface)) => {
                 painter.paint_again(surface, size, pixels_per_point, background)
             }
             _ => false,
         };
-        if !again {
+        if !painted {
             let (none, all) = (egui::TexturesDelta::default(), clipped_primitives());
-            self.paint(surface, size, pixels_per_point, background, &all, &none);
+            painted = self.paint(surface, size, pixels_per_point, background, &all, &none);
         }
         self.free_textures(&textures.free);
+        painted
     }
 
     /// The textures' changes alone, for a frame that isn't drawn.

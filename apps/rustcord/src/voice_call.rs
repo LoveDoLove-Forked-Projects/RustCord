@@ -1076,7 +1076,6 @@ impl RustCord {
                 bitrate_sent: None,
             });
             // Combine with RUSTCORD_DEV_VIEW=guild:Rust Lounge/Hangout in the demo.
-            #[cfg(debug_assertions)]
             if self.showing_call_view() && crate::diagnostics::dev_var("RUSTCORD_DEV_POPOUT").as_deref() == Ok("1") {
                 self.open_call_popout(channel);
             }

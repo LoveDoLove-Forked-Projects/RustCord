@@ -2061,15 +2061,21 @@ impl RustCord {
         // checked as its turn comes: one can end the session the rest of the
         // batch came from.)
         let events: Vec<_> = self.backend.rx.try_iter().collect();
+        if events.is_empty() {
+            return false;
+        }
         // (Any of them may have brought or changed messages with invites.)
-        let arrived = !events.is_empty();
-        self.invites.dirty |= arrived;
+        self.invites.dirty = true;
+        // Nothing kept from before is right for one that comes after another
+        // (see [`Store::version`]).
+        let version = std::mem::take(&mut self.store.version);
         for (session, e) in events {
             if session.is_none_or(|s| s == self.session) {
                 self.handle_event(e);
             }
         }
-        arrived
+        self.store.version = version;
+        true
     }
 
     /// Moves [`Store::version`] on if anything in the store may have changed
@@ -6212,8 +6218,9 @@ impl RustCord {
             self.video_player = None;
         }
         self.play_dev_video();
-        if let Some(p) = &mut self.video_player {
-            p.pump(ctx, &mut self.audio);
+        if self.video_player.as_mut().is_some_and(|p| p.pump(ctx, &mut self.audio)) {
+            // (It is laid out already, for the picture before.)
+            ctx.request_repaint();
         }
         use crate::embed_view::{EmbedView, KEEP_WARM};
         let here = self.current_channel;
@@ -6485,6 +6492,7 @@ impl eframe::App for RustCord {
         self.handle_shortcuts(ctx);
         let arrived = self.pump_events();
         self.note_changes(ctx, arrived);
+        crate::backend::set_open_channel(self.current_channel);
         self.translator.poll();
         self.translate_online_tick();
         self.invites_tick(ctx);

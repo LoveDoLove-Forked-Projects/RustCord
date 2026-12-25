@@ -474,29 +474,28 @@ impl Painter {
         &self.device
     }
 
-    /// Draws a window's whole picture.
-    pub fn paint(&mut self, surface: &mut Surface, size: [u32; 2], pixels_per_point: f32, background: [f32; 4], primitives: &[ClippedPrimitive]) {
+    /// Draws a window's whole picture. False if the driver couldn't. (A card
+    /// that is gone is noticed when the frame is shown.)
+    pub fn paint(&mut self, surface: &mut Surface, size: [u32; 2], pixels_per_point: f32, background: [f32; 4], primitives: &[ClippedPrimitive]) -> bool {
         self.drawn = None;
         let drawn = self.take(size, pixels_per_point, primitives).and_then(|()| self.draw(surface, size, pixels_per_point, background));
         match drawn {
             Ok(()) => self.drawn = Some(Drawn { window: surface.id(), size, pixels_per_point }),
-            // (A card that is gone is noticed when the frame is shown.)
             Err(why) => log::warn!("couldn't draw a frame: {why}"),
         }
+        self.drawn.is_some()
     }
 
     /// Draws what [`Self::paint`] drew last once more, with what its textures
-    /// hold now: the card still has the rest. False, and nothing drawn, if
-    /// that was another window, or at another size.
+    /// hold now: the card still has the rest. False if that was another
+    /// window, or at another size, or the driver couldn't.
     pub fn paint_again(&mut self, surface: &mut Surface, size: [u32; 2], pixels_per_point: f32, background: [f32; 4]) -> bool {
         if self.drawn != Some(Drawn { window: surface.id(), size, pixels_per_point }) {
             return false;
         }
         PAINTED.again.fetch_add(1, Relaxed);
-        if let Err(why) = self.draw(surface, size, pixels_per_point, background) {
-            log::warn!("couldn't draw a frame again: {why}");
-        }
-        true
+        let drawn = self.draw(surface, size, pixels_per_point, background);
+        drawn.inspect_err(|why| log::warn!("couldn't draw a frame again: {why}")).is_ok()
     }
 
     /// Hands a frame's meshes to the card, and notes how to draw them.

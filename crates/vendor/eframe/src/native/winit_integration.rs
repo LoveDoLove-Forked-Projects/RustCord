@@ -80,11 +80,8 @@ static UNHEARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// for [`crate::App::pictures_due`]. To be called from any thread, once the
 /// picture is where that finds it.
 pub fn new_picture() {
-    use std::sync::atomic::Ordering;
-    if UNHEARD.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    if let Some(proxy) = PICTURES.get() {
+    let Some(proxy) = PICTURES.get() else { return };
+    if !UNHEARD.swap(true, std::sync::atomic::Ordering::AcqRel) {
         proxy.lock().send_event(UserEvent::NewPicture).ok();
     }
 }

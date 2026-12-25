@@ -1261,7 +1261,10 @@ impl RustCord {
 
     /// Fresh pixels for the textures that are on screen.
     fn refresh_frames(&mut self, ctx: &egui::Context) {
-        self.refresh_streams(ctx, |_| true);
+        if self.refresh_streams(ctx, |_| true) {
+            // (One of them may be laid out already.)
+            ctx.request_repaint();
+        }
     }
 
     /// The newest frames into the `wanted` pictures. Says whether one has to

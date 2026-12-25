@@ -24,8 +24,10 @@ use egui::{Context, InputState, LayerId, Pos2, Rect, ViewportId};
 pub(crate) const REST: Duration = Duration::from_millis(33);
 
 /// When the second of the two frames egui asks for comes, if the first one
-/// changed nothing: it is there for things that settle a frame late.
-pub(crate) const SETTLE: Duration = Duration::from_millis(100);
+/// changed nothing: it is there for things that settle a frame late. Not much
+/// later than [`REST`]: until it has come, egui counts on it, and says nothing
+/// when something in the background wants a frame.
+pub(crate) const SETTLE: Duration = Duration::from_millis(50);
 
 thread_local! {
     /// The places [`pointer_over`] was asked about in the last frame.

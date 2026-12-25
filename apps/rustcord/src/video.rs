@@ -1708,7 +1708,7 @@ pub fn mp4_first_frame(bytes: &[u8], scale: &dyn Fn(&FrameRows) -> ColorImage) -
     #[cfg(windows)]
     {
         let mut first = None;
-        read_frames(MediaSrc::Bytes(bytes), Decoder::LowLatency, scale, &mut || None, &mut |_| {}, &mut |_, img| {
+        read_frames(MediaSrc::Bytes(bytes), Decoder::LowLatency, None, scale, &mut || None, &mut |_| {}, &mut |_, img| {
             first = Some(img);
             false
         })?;
@@ -1744,7 +1744,7 @@ pub fn mp4_frames_ctl<Picture>(
     {
         // (Not for clips: setting it up takes longer than decoding them.)
         if matches!(src, MediaSrc::Bytes(_)) || !voice::video_hardware_acceleration() {
-            return read_frames(src, Decoder::Processor, scale, seek, on_duration, on_frame);
+            return read_frames(src, Decoder::Processor, None, scale, seek, on_duration, on_frame);
         }
         let at = std::cell::Cell::new(None);
         let mut sought = || {
@@ -1752,14 +1752,14 @@ pub fn mp4_frames_ctl<Picture>(
             at.set(to.or(at.get()));
             to
         };
-        let result = read_frames(src, Decoder::GraphicsCard, scale, &mut sought, on_duration, &mut |ts, img| {
+        let result = read_frames(src, Decoder::GraphicsCard, None, scale, &mut sought, on_duration, &mut |ts, img| {
             at.set(Some(ts));
             on_frame(ts, img)
         });
         let Err(e) = result else { return Ok(()) };
         // On from there without it.
         log::info!("video: the graphics card doesn't decode it ({e})");
-        read_frames(src, Decoder::Processor, scale, &mut || seek().or_else(|| at.take()), on_duration, on_frame)
+        read_frames(src, Decoder::Processor, at.take(), scale, seek, on_duration, on_frame)
     }
     #[cfg(target_os = "linux")]
     {
@@ -1804,11 +1804,13 @@ unsafe fn decode_on_graphics_card(attrs: &windows::Win32::Media::MediaFoundation
     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
 }
 
-/// [`mp4_frames_ctl`] with this `decoder`.
+/// [`mp4_frames_ctl`] with this `decoder`, and with the frame at `from` as the
+/// first one, unless `seek` wants another right away.
 #[cfg(windows)]
 fn read_frames<Picture>(
     src: MediaSrc,
     decoder: Decoder,
+    mut from: Option<i64>,
     scale: &dyn Fn(&FrameRows) -> Picture,
     seek: &mut dyn FnMut() -> Option<i64>,
     on_duration: &mut dyn FnMut(i64),
@@ -1909,10 +1911,17 @@ fn read_frames<Picture>(
                 }
             }
 
+            let go_to = |pos: i64| {
+                let at = windows::core::PROPVARIANT::from(pos.max(0));
+                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &at).map_err(e)
+            };
+            if let Some(pos) = from {
+                go_to(pos)?;
+            }
             loop {
                 if let Some(pos) = seek() {
-                    let at = windows::core::PROPVARIANT::from(pos.max(0));
-                    reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &at).map_err(e)?;
+                    from = None;
+                    go_to(pos)?;
                 }
                 let mut flags = 0u32;
                 let mut ts = 0i64;
@@ -1925,6 +1934,11 @@ fn read_frames<Picture>(
                     (w, h, stride, ax, ay, aw, ah, yuv) = format(&reader, nv12)?;
                 }
                 let Some(sample) = sample else { continue };
+                // (It starts at the key frame before.)
+                if from.is_some_and(|from| ts < from) {
+                    continue;
+                }
+                from = None;
                 // The decoder's own buffer keeps its 2-D layout (a contiguous
                 // copy doesn't); fall back to the copy only if needed.
                 let buf = match sample.GetBufferByIndex(0) {
@@ -1994,11 +2008,9 @@ fn read_frames<Picture>(
                             None => put_row(line(if stride < 0 { h - 1 - sy } else { sy }, (ax + aw) * 4).get(ax * 4..).unwrap_or_default(), out),
                         }
                     };
-                    let own = |y: usize, out: &mut [u8]| {
-                        if let Some(from) = line(nv12_line(y), w).get(ax..ax + aw) {
-                            out.copy_from_slice(from);
-                        }
-                    };
+                    let own = |y: usize, out: &mut [u8]| out.copy_from_slice(&line(nv12_line(y), w)[ax..ax + aw]);
+                    // (Not for one that has less than it should.)
+                    let colors = colors.filter(|_| line(nv12_line(ah / 2 * 3 - 1), w).len() == w);
                     let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row, nv12: colors.map(|colors| Nv12 { colors, row: &own }) });
                     let _ = buf.Unlock();
                     img
@@ -3113,7 +3125,8 @@ mod tests {
         }
         for [w, h] in [[1, 1], [2, 1], [1, 2], [3, 3], [16, 2], [17, 4], [33, 7], [64, 40], [131, 9]] {
             for see_through in [false, true] {
-                let pixels = noise(w * h * 4).as_chunks::<4>().0.iter().map(|&[r, g, b, a]| {
+                let bytes = noise(w * h * 4);
+                let pixels = bytes.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| {
                     let a = if see_through { a } else { 255 };
                     egui::Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a)
                 });
@@ -3135,7 +3148,7 @@ mod tests {
         for (matrix, full_range) in [(1, false), (2, false), (1, true), (2, true), (4, false)] {
             let yuv = YuvToRgb::new(matrix, full_range, [640, 480]);
             for len in (0..40).chain([127, 128, 129]) {
-                for odd in [0, 1] {
+                for odd in [0usize, 1] {
                     let bytes = noise(len + (len + odd).div_ceil(2) * 2);
                     let (luma, chroma) = bytes.split_at(len);
                     let want: Vec<u8> = (0..len)

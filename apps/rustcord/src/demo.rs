@@ -13,6 +13,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::sleep;
 
+mod big;
+
 const ME: u64 = 1000;
 const FERRIS: u64 = 1001;
 const CLIPPY: u64 = 1002;
@@ -671,6 +673,7 @@ fn chan(id: u64, kind: u8, name: &str, parent: Option<u64>, position: i32) -> Va
 /// The demo's READY, with the onboarding server when it's asked for.
 fn ready() -> Value {
     let mut v = demo_ready();
+    big::grow_ready(&mut v);
     if onboarding_demo() {
         if let Some(guilds) = v["guilds"].as_array_mut() {
             guilds.push(onboarding_guild());
@@ -850,6 +853,9 @@ fn demo_ready() -> Value {
 
 /// The member list Discord would stream for a server (grouped by hoisted role).
 fn member_list(guild: u64) -> Value {
+    if let Some(v) = big::member_list(guild) {
+        return v;
+    }
     let presence = |id: u64, status: &str, activities: Value| json!({ "user": { "id": id.to_string() }, "status": status, "activities": activities });
     let member = |id: u64, status: &str, activities: Value| json!({ "member": {
         "user": user(id), "roles": member_roles(id, guild), "presence": presence(id, status, activities),
@@ -964,6 +970,7 @@ fn demo_settings() -> discord::settings_proto::UserSettings {
         fav(900, Some("Channels"), true, 2, None),
         fav(C_THEMES, None, false, 3, Some(900)),
     ];
+    s.folders.extend(big::folders());
     s
 }
 
@@ -1217,6 +1224,9 @@ fn history_page(channel: u64, around: Option<u64>, after: Option<u64>) -> Vec<Va
 }
 
 fn history(channel: u64, before: Option<u64>) -> Vec<Value> {
+    if let Some(v) = big::history(channel, before) {
+        return v;
+    }
     let now = history_now();
     let end = before.map(|b| Id(b).timestamp_ms()).unwrap_or(now - 30_000);
     // (#general's filler is hours apart, so it goes a few pages back: enough
@@ -1418,6 +1428,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 if !started {
                     started = true;
                     tokio::spawn(live_script(em.clone(), ids.clone(), state.clone()));
+                    tokio::spawn(big::traffic(em.clone()));
                     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
                         tokio::spawn(group_call(em.clone()));
                     }

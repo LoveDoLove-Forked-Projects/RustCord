@@ -255,9 +255,6 @@ version = "0.30.5"
 features = ["rwh_06"]
 default-features = false
 
-[target."cfg(not(target_arch = \"wasm32\"))".dev-dependencies.directories]
-version = "5"
-
 [target."cfg(target_arch = \"wasm32\")".dependencies.bytemuck]
 version = "1.7.2"
 

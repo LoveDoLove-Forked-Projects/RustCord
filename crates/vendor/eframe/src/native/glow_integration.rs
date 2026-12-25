@@ -405,7 +405,7 @@ impl<'app> GlowWinitApp<'app> {
                     if pointer::asked(info.delay) {
                         return;
                     }
-                    let when = Instant::now() + info.delay;
+                    let when = pointer::wanted(info.delay);
                     let cumulative_pass_nr = info.current_cumulative_pass_nr;
                     event_loop_proxy
                         .lock()

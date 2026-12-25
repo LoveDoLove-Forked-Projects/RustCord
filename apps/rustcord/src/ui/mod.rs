@@ -83,6 +83,7 @@ mod shortcuts;
 mod brand_icons;
 pub mod sidebar;
 mod slash;
+mod typing_dots;
 mod typing_fx;
 pub mod ui_theme;
 mod dock;

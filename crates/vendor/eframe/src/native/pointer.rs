@@ -132,6 +132,19 @@ pub(crate) fn begun(input: &InputState) -> bool {
         && !input.any_touches()
 }
 
+/// When a repaint asked for with this `delay` is wanted.
+///
+/// egui takes a frame's time off every delay, so as not to be late. But a
+/// frame that comes early finds nothing to do yet, and asks again for the
+/// little that is left: every blink of the text cursor cost four frames, and
+/// what was to move 30 times a second moved 60 times.
+pub(crate) fn wanted(delay: Duration) -> Instant {
+    /// `RawInput::predicted_dt`, which nothing here changes.
+    const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
+    let taken_off = if delay.is_zero() { Duration::ZERO } else { FRAME };
+    Instant::now() + delay + taken_off
+}
+
 /// A repaint was asked for, on any thread. True if egui did it by itself as
 /// it began a pass, after `delay`: that is kept for [`another`] instead.
 pub(crate) fn asked(delay: Duration) -> bool {
@@ -336,10 +349,12 @@ mod tests {
         sent.lock().unwrap().clear();
         another();
 
+        // (It asks as a pass begins or ends, not while the app's code runs.)
         let mut only_moves = None;
         beginning();
         frame(&ctx, vec![Event::PointerMoved(pos2(5.0, 5.0))], |ctx| {
             only_moves = Some(ctx.input(begun));
+            beginning();
         });
         assert_eq!(only_moves, Some(true));
         assert!(another());
@@ -349,13 +364,37 @@ mod tests {
         for _ in 0..3 {
             frame(&ctx, vec![], |_| {});
         }
+        sent.lock().unwrap().clear();
         beginning();
         frame(&ctx, vec![], |ctx| {
             ctx.input(begun);
             ctx.request_repaint();
+            beginning();
         });
         assert!(!another());
         assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_repaint_comes_no_sooner_than_asked_for() {
+        let ctx = Context::default();
+        let wanted_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+        ctx.set_request_repaint_callback({
+            let wanted_at = wanted_at.clone();
+            move |info| *wanted_at.lock().unwrap() = Some(wanted(info.delay))
+        });
+        for ms in [20, 33, 500] {
+            for _ in 0..3 {
+                frame(&ctx, vec![], |_| {});
+            }
+            let delay = Duration::from_millis(ms);
+            let soonest = Instant::now() + delay;
+            frame(&ctx, vec![], |ctx| ctx.request_repaint_after(delay));
+            let at = wanted_at.lock().unwrap().take().unwrap();
+            // (To the nanosecond, but for egui's rounding.)
+            assert!(at + Duration::from_micros(1) >= soonest, "{ms} ms");
+            assert!(at < soonest + Duration::from_secs(1), "{ms} ms");
+        }
     }
 
     #[test]

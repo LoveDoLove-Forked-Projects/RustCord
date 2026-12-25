@@ -7439,13 +7439,7 @@ impl RustCord {
             // without Reduced Motion): in the background they stand still and
             // the window stays idle.
             let still = self.rencord.enabled(rencord::plugins::no_typing_animation::ID).is_some();
-            let animate = super::animating() && !still;
-            let now = if animate { ui.input(|i| i.time) as f32 } else { 0.0 };
-            for k in 0..3 {
-                let phase = if still { 0.0 } else { ((now * 2.4 - k as f32 * 0.35).rem_euclid(1.4) / 1.4 * std::f32::consts::TAU).sin().max(0.0) };
-                let c = pos2(band.left() + 16.0 + 4.0 + k as f32 * 6.0, band.center().y - phase * 2.0);
-                p.circle_filled(c, 2.0, t.text_normal.gamma_multiply(0.5 + 0.5 * phase));
-            }
+            super::typing_dots::paint(&p, pos2(band.left() + 16.0 + 4.0, band.center().y), t.text_normal, super::animating() && !still);
             // Rencord's TypingTweaks (Vencord's): avatars and role colours
             // beside the names, and when several people type, who they are.
             if let Some(plugin) = self.rencord.enabled(rencord::plugins::ui_plugins::TYPING_TWEAKS_ID) {
@@ -7513,9 +7507,6 @@ impl RustCord {
                 }
                 let galley = p.layout_job(job);
                 p.galley(pos2(band.left() + 16.0 + 24.0, band.center().y - galley.size().y / 2.0), galley, t.text_normal);
-            }
-            if animate {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
     }

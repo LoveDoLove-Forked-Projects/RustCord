@@ -966,9 +966,9 @@ impl RustCord {
         crate::features::apply_prefs(&prefs);
         if !prefs.app_icon.is_default() {
             crate::tray::set_app_icon(0, prefs.app_icon.spec());
-            if !demo {
-                crate::desktop_icon::apply(prefs.app_icon.spec());
-            }
+        }
+        if !demo {
+            crate::desktop_icon::at_start(prefs.app_icon.spec());
         }
         // Kept from the last run, like Discord's MediaEngineStore.
         let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);
@@ -5292,7 +5292,7 @@ impl RustCord {
             crate::desktop_icon::apply(icon);
         }
         #[cfg(target_os = "linux")]
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(self.prefs.app_icon.icon_data()))));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(self.prefs.app_icon.window_icon())));
     }
 
     /// The RGB colour choice's accent where the wheel is now, as

@@ -9,12 +9,28 @@
 //! - **macOS:** nothing. An app's own icon is part of its signed bundle; the
 //!   Dock's while RustCord runs is `tray::set_app_icon`'s.
 //!
-//! The installers put the usual icon back with every update, so this is done
-//! at each start too, while another icon than the default one is picked. What
-//! already is as it should be isn't written again.
+//! An installer may put the usual icon back, so this is done at each start
+//! too, while another icon than the default one is picked. What already is as
+//! it should be isn't written again. As long as the default one isn't back
+//! everywhere, a file in the config folder says so ([`marker`]): the next start
+//! sees to it, however this one ended.
 
 use crate::ui::app_icon::AppIconSpec;
+use std::path::PathBuf;
 use std::sync::Mutex;
+
+/// There while the desktop shows, or may show, another icon than the default one.
+fn marker() -> Option<PathBuf> {
+    crate::paths::config_dir().map(|dir| dir.join("app-icon-changed"))
+}
+
+/// As RustCord starts, with `icon` picked: nothing to do for the default one,
+/// unless another one is still there.
+pub fn at_start(icon: &'static AppIconSpec) {
+    if !icon.is_default() || marker().is_some_and(|m| m.exists()) {
+        apply(icon);
+    }
+}
 
 /// Shows `icon` there from now on. On a thread of its own: this reads and
 /// writes files.
@@ -33,7 +49,16 @@ pub fn apply(icon: &'static AppIconSpec) {
         let _one_at_a_time = WORKING.lock();
         let wanted = WANTED.lock().ok().and_then(|mut w| w.take());
         if let Some(icon) = wanted {
-            show(icon);
+            let marker = marker();
+            let changed_before = marker.as_ref().is_some_and(|m| m.exists());
+            if let (Some(marker), false, false) = (&marker, icon.is_default(), changed_before) {
+                if let Err(e) = std::fs::write(marker, "") {
+                    log::warn!("app icon: couldn't note that it changed ({e})");
+                }
+            }
+            if show(icon, changed_before) && icon.is_default() && changed_before {
+                let _ = marker.map(std::fs::remove_file);
+            }
         }
     };
     if let Err(e) = std::thread::Builder::new().name("app-icon".into()).spawn(work) {
@@ -41,14 +66,19 @@ pub fn apply(icon: &'static AppIconSpec) {
     }
 }
 
+/// Shows `icon` everywhere; `changed_before`: the desktop doesn't show the
+/// usual one now, but one put there by an earlier call. Whether all went well.
 #[cfg(not(any(windows, target_os = "linux")))]
-fn show(_: &'static AppIconSpec) {}
+fn show(_: &'static AppIconSpec, _changed_before: bool) -> bool {
+    true
+}
 
 #[cfg(windows)]
-fn show(icon: &'static AppIconSpec) {
+fn show(icon: &'static AppIconSpec, _changed_before: bool) -> bool {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut all = true;
     // SAFETY: COM is started and ended on this thread, around the calls that
     // use it; the notification has no item lists.
     unsafe {
@@ -58,7 +88,10 @@ fn show(icon: &'static AppIconSpec) {
             match shortcuts::set_icon(&link, &exe, icon.shortcut_index()) {
                 Ok(true) => changed += 1,
                 Ok(false) => {}
-                Err(e) => log::warn!("app icon: a shortcut keeps its icon ({e})"),
+                Err(e) => {
+                    log::warn!("app icon: a shortcut keeps its icon ({e})");
+                    all = false;
+                }
             }
         }
         if changed > 0 {
@@ -70,6 +103,7 @@ fn show(icon: &'static AppIconSpec) {
             CoUninitialize();
         }
     }
+    all
 }
 
 #[cfg(windows)]
@@ -134,18 +168,15 @@ mod shortcuts {
 }
 
 #[cfg(target_os = "linux")]
-fn show(icon: &'static AppIconSpec) {
+fn show(icon: &'static AppIconSpec, changed_before: bool) -> bool {
     // (A Flatpak's icon comes with the Flatpak, and the desktop doesn't look in its folders.)
     if std::path::Path::new("/.flatpak-info").exists() {
-        return;
+        return true;
     }
-    let Some(data) = directories::BaseDirs::new().map(|d| d.data_dir().to_path_buf()) else { return };
-    // Put there by install.sh, the usual icon belongs there; else another package's
-    // copy of it, elsewhere, is found again once RustCord's own is gone.
-    let installed = crate::updater::linux_install_record().is_some_and(|r| r.exists());
-    let picture = (!icon.is_default() || installed).then_some(icon.bytes);
-    match set_theme_icon(&data.join("icons").join("hicolor"), picture) {
-        Ok(false) => {}
+    let Some(data) = directories::BaseDirs::new().map(|d| d.data_dir().to_path_buf()) else { return false };
+    let picture = (!icon.is_default()).then_some(icon.bytes);
+    match set_theme_icon(&data.join("icons").join("hicolor"), picture, changed_before) {
+        Ok(false) => true,
         Ok(true) => {
             log::info!("app icon: {} is in the icon theme now", icon.id);
             // KDE's desktop keeps the icons it has loaded until this signal; the others see the folder's new time.
@@ -153,30 +184,42 @@ fn show(icon: &'static AppIconSpec) {
             if let Err(e) = told {
                 log::info!("app icon: the desktop wasn't told ({e})");
             }
+            true
         }
-        Err(e) => log::warn!("app icon: couldn't write it to the icon theme ({e})"),
+        Err(e) => {
+            log::warn!("app icon: couldn't change it in the icon theme ({e})");
+            false
+        }
     }
 }
 
 /// Makes `picture` the icon `rustcord` of the icon theme folder `theme`, or
-/// with none takes RustCord's away. Whether anything changed.
+/// with none puts back what was there before (`changed_before`: it is there
+/// already changed): install.sh's, one you put there yourself, or nothing, and
+/// then another package's copy of the icon, elsewhere, is found again.
+/// Whether anything changed.
 #[cfg(any(target_os = "linux", test))]
-fn set_theme_icon(theme: &std::path::Path, picture: Option<&[u8]>) -> std::io::Result<bool> {
+fn set_theme_icon(theme: &std::path::Path, picture: Option<&[u8]>, changed_before: bool) -> std::io::Result<bool> {
     let dir = theme.join("256x256").join("apps");
-    let file = dir.join("rustcord.png");
-    let now = std::fs::read(&file).ok();
-    if now.as_deref() == picture {
-        return Ok(false);
-    }
+    let (file, usual) = (dir.join("rustcord.png"), dir.join(".rustcord.png.usual"));
     match picture {
         Some(picture) => {
+            if std::fs::read(&file).is_ok_and(|now| now == picture) {
+                return Ok(false);
+            }
             std::fs::create_dir_all(&dir)?;
+            if !changed_before && file.exists() {
+                std::fs::copy(&file, &usual)?;
+            }
             // Beside it first, so that nobody ever reads half a picture.
             let new = dir.join(".rustcord.png.new");
             std::fs::write(&new, picture)?;
             std::fs::rename(&new, &file)?;
         }
-        None => std::fs::remove_file(&file)?,
+        None if !changed_before => return Ok(false),
+        None if usual.exists() => std::fs::rename(&usual, &file)?,
+        None if file.exists() => std::fs::remove_file(&file)?,
+        None => return Ok(false),
     }
     // The icon theme's rules: whoever changes an icon gives the theme's folder a new time.
     #[cfg(target_os = "linux")]
@@ -190,14 +233,22 @@ mod tests {
     fn the_icon_theme_gets_the_picked_icon_and_loses_it_again() {
         let theme = std::env::temp_dir().join(format!("rustcord-icon-theme-{}", std::process::id()));
         let file = theme.join("256x256").join("apps").join("rustcord.png");
-        let set = |picture: Option<&[u8]>| super::set_theme_icon(&theme, picture).expect("written");
-        assert!(!set(None), "nothing there, nothing to take away");
-        assert!(set(Some(b"one")));
-        assert!(!set(Some(b"one")), "already there");
-        assert!(set(Some(b"two")));
-        assert_eq!(std::fs::read(&file).expect("there"), b"two");
-        assert!(set(None));
-        assert!(!file.exists());
+        let set = |picture: Option<&[u8]>, changed_before| super::set_theme_icon(&theme, picture, changed_before).expect("written");
+        let now = || std::fs::read(&file).ok();
+        assert!(!set(None, false), "nothing there, nothing to take away");
+        assert!(set(Some(b"one"), false));
+        assert!(!set(Some(b"one"), true), "already there");
+        assert!(set(Some(b"two"), true));
+        assert_eq!(now().as_deref(), Some(&b"two"[..]));
+        assert!(set(None, true));
+        assert_eq!(now(), None);
+        // An icon that was there comes back, and isn't touched while the default one is picked.
+        std::fs::write(&file, b"usual").expect("written");
+        assert!(!set(None, false));
+        assert!(set(Some(b"one"), false) && set(Some(b"two"), true) && set(None, true));
+        assert_eq!(now().as_deref(), Some(&b"usual"[..]));
+        assert!(set(Some(b"one"), false) && set(None, true));
+        assert_eq!(now().as_deref(), Some(&b"usual"[..]));
         let _ = std::fs::remove_dir_all(&theme);
     }
 

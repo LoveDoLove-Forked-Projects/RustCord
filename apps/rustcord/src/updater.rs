@@ -463,7 +463,7 @@ impl Install {
 /// Where `install.sh` records the program it installed:
 /// `~/.local/share/rustcord/install-path` (or under `$XDG_DATA_HOME`).
 #[cfg(target_os = "linux")]
-pub fn linux_install_record() -> Option<PathBuf> {
+fn linux_install_record() -> Option<PathBuf> {
     let data = match std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(std::env::var_os("HOME")?).join(".local").join("share"),

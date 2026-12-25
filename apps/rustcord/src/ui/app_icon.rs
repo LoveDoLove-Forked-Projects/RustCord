@@ -95,6 +95,19 @@ impl AppIcon {
             Err(_) => egui::IconData::default(),
         }
     }
+
+    /// The same for a window that is open: decoded once for each icon picked.
+    #[cfg(target_os = "linux")]
+    pub fn window_icon(&self) -> std::sync::Arc<egui::IconData> {
+        type Made = Option<(&'static str, std::sync::Arc<egui::IconData>)>;
+        static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new(None);
+        let id = self.spec().id;
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        match &*made {
+            Some((of, icon)) if *of == id => icon.clone(),
+            _ => made.insert((id, std::sync::Arc::new(self.icon_data()))).1.clone(),
+        }
+    }
 }
 
 impl serde::Serialize for AppIcon {

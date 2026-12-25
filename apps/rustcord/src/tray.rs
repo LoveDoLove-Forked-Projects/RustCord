@@ -1743,21 +1743,23 @@ mod win {
         cv
     }
 
-    /// The tray icons made so far, one for each state.
-    static MADE: Mutex<[isize; 6]> = Mutex::new([0; 6]);
-
-    /// The tray icon for `icon`, made the first time it is shown and kept
-    /// (six at most, until another app icon is picked), so a state that flips
-    /// often costs no drawing.
+    /// The tray icon for `icon`, made the first time it is shown and kept, so
+    /// a state that flips often costs no drawing: six, and two more for each
+    /// other app icon tried (the tray's thread may be showing any of them).
     fn tray_icon(icon: super::TrayIcon) -> HICON {
+        use super::TrayIcon::*;
+        static MADE: Mutex<Vec<(u16, super::TrayIcon, isize)>> = Mutex::new(Vec::new());
+        // (RustCord's own icon is in these two only.)
+        let of = if matches!(icon, Normal | Unread) { APP_ICON.load(Ordering::Acquire) } else { 0 };
         let Ok(mut made) = MADE.lock() else { return std::ptr::null_mut() };
-        let made = &mut made[icon as usize];
-        if *made == 0 {
-            let n = small_icon_size();
-            // SAFETY: GDI and resource calls on objects made here.
-            *made = unsafe { (if icon == super::TrayIcon::Normal { exe_icon(n as i32, n as i32) } else { tray_canvas(icon, n).icon() }) as isize };
+        if let Some(&(.., made)) = made.iter().find(|m| (m.0, m.1) == (of, icon)) {
+            return made as HICON;
         }
-        *made as HICON
+        let n = small_icon_size();
+        // SAFETY: GDI and resource calls on objects made here; the icon is kept for good.
+        let new = unsafe { if icon == Normal { exe_icon(n as i32, n as i32) } else { tray_canvas(icon, n).icon() } };
+        made.push((of, icon, new as isize));
+        new
     }
 
     /// What the tray shows now (the menu reads it when it opens).
@@ -1960,6 +1962,17 @@ mod win {
     /// own) are of the same class, and have them too.
     pub fn set_app_icon(hwnd: isize, icon: &AppIconSpec) {
         let changed = APP_ICON.swap(icon.resource, Ordering::AcqRel) != icon.resource;
+        let tray = TRAY_HWND.load(Ordering::Acquire);
+        if changed && tray != 0 {
+            let kind = STATE.lock().map(|s| s.icon()).unwrap_or(super::TrayIcon::Normal);
+            // SAFETY: RustCord's own tray icon gets an icon made here.
+            unsafe {
+                let mut nid = icon_data(tray as HWND);
+                nid.uFlags = NIF_ICON;
+                nid.hIcon = tray_icon(kind);
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
+        }
         if hwnd != 0 {
             // The two shown now, let go once others are in their place.
             static SHOWN: Mutex<[isize; 2]> = Mutex::new([0; 2]);
@@ -1980,29 +1993,6 @@ mod win {
                     }
                 }
             }
-        }
-        if !changed {
-            return;
-        }
-        // The tray's icons with RustCord's in them are made anew; the old ones
-        // go once the tray shows a new one.
-        let Ok(mut made) = MADE.lock() else { return };
-        let old = [super::TrayIcon::Normal, super::TrayIcon::Unread].map(|kind| std::mem::replace(&mut made[kind as usize], 0));
-        drop(made);
-        let tray = TRAY_HWND.load(Ordering::Acquire);
-        if tray != 0 {
-            let kind = STATE.lock().map(|s| s.icon()).unwrap_or(super::TrayIcon::Normal);
-            // SAFETY: RustCord's own tray icon gets an icon made here.
-            unsafe {
-                let mut nid = icon_data(tray as HWND);
-                nid.uFlags = NIF_ICON;
-                nid.hIcon = tray_icon(kind);
-                Shell_NotifyIconW(NIM_MODIFY, &nid);
-            }
-        }
-        for icon in old.into_iter().filter(|&icon| icon != 0) {
-            // SAFETY: made by `tray_icon`; nothing shows it any more.
-            unsafe { DestroyIcon(icon as HICON) };
         }
     }
 

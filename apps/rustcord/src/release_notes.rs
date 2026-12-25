@@ -45,6 +45,10 @@ pub const NOTES: ReleaseNotes = ReleaseNotes {
             ],
         },
         Section {
+            kind: Kind::New,
+            changes: &[("App icons.", "Five to pick from in Settings → Appearance: for the taskbar or Dock, the tray and RustCord's shortcuts.")],
+        },
+        Section {
             kind: Kind::Fixed,
             changes: &[
                 ("Pictures from Win + V.", "A picture you pick from Windows' clipboard history goes into the message box."),

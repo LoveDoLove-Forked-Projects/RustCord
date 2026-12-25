@@ -187,7 +187,7 @@ impl RustCord {
                 Ok(v) => {
                     if let (Some(ch), Some(id)) = (Id::from_value(&v["channel_id"]), Id::from_value(&v["id"])) {
                         if let (Some(m), Ok(poll)) = (self.store.message_mut(ch, id), discord::model::Poll::deserialize(&v["poll"])) {
-                            m.poll = Some(poll);
+                            m.poll = Some(Box::new(poll));
                         }
                     }
                 }

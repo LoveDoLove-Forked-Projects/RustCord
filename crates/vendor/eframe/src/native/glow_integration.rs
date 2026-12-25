@@ -31,6 +31,7 @@ use crate::{
 use super::{
     epi_integration, event_loop_context,
     graphics::{Graphics, Painter, Surface},
+    meshes::Meshes,
     pointer,
     winit_integration::{create_egui_context, EventResult, UserEvent, WinitApp},
 };
@@ -152,7 +153,7 @@ impl Pace {
 /// otherwise redraw the whole window at the display's refresh rate.
 struct OnScreen {
     look: Look,
-    shapes: Vec<egui::epaint::ClippedShape>,
+    meshes: Meshes,
     at: Instant,
     /// What it shows textures of, in the main window: only while it has them
     /// all can it be drawn again (see [`epi::App::show_pictures`]).
@@ -187,12 +188,7 @@ impl OnScreen {
         !self.outdated
             && self.look == *look
             && self.at.elapsed() < Self::MAX_AGE
-            && self.shapes.len() == shapes.len()
-            && self
-                .shapes
-                .iter()
-                .zip(shapes)
-                .all(|(a, b)| a.clip_rect == b.clip_rect && same_shape(&a.shape, &b.shape))
+            && self.meshes.shows(shapes)
     }
 
     /// Whether any of these changes shows.
@@ -217,6 +213,19 @@ impl OnScreen {
             .as_ref()
             .is_some_and(|shown| gone.iter().all(|id| !shown.contains(id)))
     }
+
+    /// Whether new pictures can go into it as it is, if anyone sees it.
+    fn takes_pictures(&self) -> bool {
+        !self.look.shown || !self.outdated && self.textures.is_some()
+    }
+
+    /// Another window's frame changed or freed these.
+    fn note_changed(&mut self, textures: &egui::TexturesDelta) {
+        self.outdated |= self.shows_any(textures);
+        if !self.does_without(&textures.free) {
+            self.textures = None;
+        }
+    }
 }
 
 /// Every texture these show.
@@ -230,28 +239,6 @@ fn textures_of(primitives: &[egui::ClippedPrimitive]) -> Vec<egui::TextureId> {
         }
     }
     all
-}
-
-/// `a == b`, but laid-out text is compared by pointer first: egui hands out
-/// the same `Arc<Galley>` for the same text from frame to frame, and comparing
-/// galleys glyph by glyph would cost about as much as drawing them.
-fn same_shape(a: &egui::Shape, b: &egui::Shape) -> bool {
-    use egui::Shape;
-    match (a, b) {
-        (Shape::Text(a), Shape::Text(b)) => {
-            (Arc::ptr_eq(&a.galley, &b.galley) || a.galley == b.galley)
-                && a.pos == b.pos
-                && a.underline == b.underline
-                && a.fallback_color == b.fallback_color
-                && a.override_text_color == b.override_text_color
-                && a.opacity_factor == b.opacity_factor
-                && a.angle == b.angle
-        }
-        (Shape::Vec(a), Shape::Vec(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_shape(a, b))
-        }
-        _ => a == b,
-    }
 }
 
 /// This struct will contain both persistent and temporary glutin state.
@@ -309,6 +296,10 @@ struct Viewport {
     surface: Option<Surface>,
     window: Option<Arc<Window>>,
     egui_winit: Option<egui_winit::State>,
+
+    /// RustCord: what an immediate viewport last presented. (The others' is in
+    /// [`GlowWinitRunning::on_screen`].)
+    last: Option<OnScreen>,
 }
 
 // ----------------------------------------------------------------------------
@@ -590,6 +581,11 @@ impl<'app> WinitApp for GlowWinitApp<'app> {
         }
     }
 
+    fn can_wait(&self, window_id: WindowId, now: Instant) -> Option<Instant> {
+        let running = self.running.as_ref()?;
+        running.can_wait(running.drawn_by(window_id)?, now)
+    }
+
     fn quiet_until(&self) -> Option<Instant> {
         self.running.as_ref().and_then(|r| r.quiet)
     }
@@ -726,19 +722,8 @@ impl<'app> GlowWinitRunning<'app> {
     ) -> Result<EventResult> {
         crate::profile_function!();
 
-        // An immediate viewport borrows the app in its parent's update.
-        // Run that update directly instead of queuing another OS redraw.
-        let viewport_id = {
-            let glutin = self.glutin.borrow();
-            let Some(id) = glutin.viewport_from_window.get(&window_id) else {
-                return Ok(EventResult::Wait);
-            };
-            let viewport = &glutin.viewports[id];
-            if *id != ViewportId::ROOT && viewport.viewport_ui_cb.is_none() {
-                viewport.ids.parent
-            } else {
-                *id
-            }
+        let Some(viewport_id) = self.drawn_by(window_id) else {
+            return Ok(EventResult::Wait);
         };
 
         // RustCord: see [`Pace`], [`pointer`] and [`epi::App::pictures_due`].
@@ -878,6 +863,16 @@ impl<'app> GlowWinitRunning<'app> {
         } = &mut *glutin;
 
         let has_child = viewport_id == ViewportId::ROOT && viewports.len() > 1;
+        let mut child_shown = false;
+        let mut one_scale = true;
+        for (_, other) in viewports.iter_mut().filter(|(id, _)| **id != viewport_id) {
+            if let Some(last) = &mut other.last {
+                last.note_changed(&textures_delta);
+            }
+            let last = other.last.as_ref();
+            child_shown |= last.is_none_or(|last| last.look.shown);
+            one_scale &= last.is_some_and(|last| last.look.pixels_per_point == pixels_per_point);
+        }
         on_screen.retain(|id, _| viewports.contains_key(id));
         pace.retain(|id, _| viewports.contains_key(id));
         wake.retain(|id, _| viewports.contains_key(id));
@@ -917,7 +912,7 @@ impl<'app> GlowWinitRunning<'app> {
             }
             last.look.shown = false;
             last.outdated = false;
-            last.shapes = Vec::new();
+            last.meshes = Meshes::default();
             last.textures = None;
             if !has_child && !std::mem::replace(&mut last.resting, true) {
                 painter.rest();
@@ -933,7 +928,7 @@ impl<'app> GlowWinitRunning<'app> {
 
         // When something that plays needs a new picture (see
         // [`epi::App::pictures_due`]), if anyone can see it.
-        let pictures = if viewport_id == ViewportId::ROOT && (shown || has_child) {
+        let pictures = if viewport_id == ViewportId::ROOT && (shown || child_shown) {
             app.pictures_due().map(|time| integration.at(time))
         } else {
             None
@@ -942,22 +937,24 @@ impl<'app> GlowWinitRunning<'app> {
         if !unchanged {
             egui_glow::painter::PaintCounts::add_time(&counts.check_us, step);
             let step = Instant::now();
-            let clipped_primitives = integration
-                .egui_ctx
-                .tessellate(shapes.clone(), pixels_per_point);
+            let mut meshes = on_screen
+                .remove(&viewport_id)
+                .map(|last| last.meshes)
+                .unwrap_or_default();
+            meshes.update(&integration.egui_ctx, pixels_per_point, one_scale, shapes);
+            if viewport_id == ViewportId::ROOT {
+                egui::epaint::emoji::asked_for_all();
+            }
             egui_glow::painter::PaintCounts::add_time(&counts.tessellate_us, step);
-            on_screen.insert(
-                viewport_id,
-                OnScreen {
-                    look,
-                    shapes,
-                    at: Instant::now(),
-                    textures: (viewport_id == ViewportId::ROOT)
-                        .then(|| textures_of(&clipped_primitives)),
-                    outdated: false,
-                    resting: false,
-                },
-            );
+            let last = on_screen.entry(viewport_id).or_insert(OnScreen {
+                look,
+                at: Instant::now(),
+                textures: (viewport_id == ViewportId::ROOT)
+                    .then(|| textures_of(meshes.primitives())),
+                meshes,
+                outdated: false,
+                resting: false,
+            });
 
             {
                 // We may need to switch contexts again, because of immediate viewports:
@@ -972,12 +969,10 @@ impl<'app> GlowWinitRunning<'app> {
                 screen_size_in_pixels,
                 pixels_per_point,
                 clear_color,
-                &clipped_primitives,
+                last.meshes.primitives(),
                 &textures_delta,
             );
-            if let Some(last) = on_screen.get_mut(&viewport_id).filter(|_| !painted) {
-                last.outdated = true;
-            }
+            last.outdated = !painted;
             egui_glow::painter::PaintCounts::add_time(&counts.paint_us, step);
         } else {
             egui_glow::painter::PaintCounts::add_time(&counts.check_us, step);
@@ -1074,11 +1069,7 @@ impl<'app> GlowWinitRunning<'app> {
                 wake.at(told + Reader::EVERY);
             }
         }
-        match pictures {
-            // Two windows' frames belong together: whole ones, then.
-            Some(at) if has_child => wake.at(at),
-            _ => wake.pictures = pictures,
-        }
+        wake.pictures = pictures;
         if on_screen.get(&viewport_id).is_some_and(|last| last.outdated) {
             // The driver couldn't draw it: that is worth another try.
             wake.at(Instant::now() + OnScreen::MAX_AGE);
@@ -1117,27 +1108,50 @@ impl<'app> GlowWinitRunning<'app> {
         }
     }
 
+    /// The viewport whose frames draw this window. An immediate viewport
+    /// borrows the app in its parent's update: that one runs directly
+    /// instead of queuing another OS redraw.
+    fn drawn_by(&self, window_id: WindowId) -> Option<ViewportId> {
+        let glutin = self.glutin.borrow();
+        let id = glutin.viewport_from_window.get(&window_id)?;
+        let viewport = glutin.viewports.get(id)?;
+        Some(if *id != ViewportId::ROOT && viewport.viewport_ui_cb.is_none() {
+            viewport.ids.parent
+        } else {
+            *id
+        })
+    }
+
     /// RustCord: see [`super::winit_integration::new_picture`].
     fn new_picture(&mut self) -> EventResult {
         let glutin = self.glutin.borrow();
         let Some(&window_id) = glutin.window_from_viewport.get(&ViewportId::ROOT) else {
             return EventResult::Wait;
         };
-        let alone = glutin.viewports.len() == 1;
         drop(glutin);
         let now = Instant::now();
-        let last = self.on_screen.get(&ViewportId::ROOT);
+        let takes_pictures = self.takes_pictures();
         let wake = self.wake.entry(ViewportId::ROOT).or_default();
-        match last {
-            // Nobody can see it. The frame that brings the window back, or
-            // the next one the app wants, has the newest.
-            Some(last) if alone && !last.look.shown => return EventResult::Wait,
-            Some(last) if alone && last.textures.is_some() => {
-                wake.pictures = Some(wake.pictures.map_or(now, |at| at.min(now)));
-            }
-            _ => wake.at(now),
+        match takes_pictures {
+            // Nobody can see it. The frame that brings a window back, or the
+            // next one the app wants, has the newest.
+            None => return EventResult::Wait,
+            Some(true) => wake.pictures = Some(wake.pictures.map_or(now, |at| at.min(now))),
+            Some(false) => wake.at(now),
         }
         EventResult::RepaintAt(window_id, now)
+    }
+
+    /// RustCord: whether new pictures can go into what the windows show as it
+    /// is. None if nobody sees any of them.
+    fn takes_pictures(&self) -> Option<bool> {
+        let (mut seen, mut all) = (false, true);
+        for (id, viewport) in &self.glutin.borrow().viewports {
+            let last = self.on_screen.get(id).or(viewport.last.as_ref());
+            seen |= last.is_none_or(|last| last.look.shown);
+            all &= last.is_some_and(OnScreen::takes_pictures);
+        }
+        seen.then_some(all)
     }
 
     /// RustCord: whether all there is to do now is to show new pictures in
@@ -1145,15 +1159,12 @@ impl<'app> GlowWinitRunning<'app> {
     fn only_pictures(&self, viewport_id: ViewportId, now: Instant) -> bool {
         let due = |wake: &pointer::Wake| wake.pictures.is_some_and(|at| at <= now);
         viewport_id == ViewportId::ROOT
-            && self.glutin.borrow().viewports.len() == 1
             && self.wake.get(&viewport_id).is_some_and(|wake| {
                 due(wake)
                     && wake.for_pointer(now)
                     && (!wake.moved || self.rests(viewport_id, wake, now))
             })
-            && self.on_screen.get(&viewport_id).is_some_and(|last| {
-                last.look.shown && !last.outdated && last.textures.is_some()
-            })
+            && self.takes_pictures() == Some(true)
     }
 
     /// RustCord: a frame without the UI's code (see [`Self::only_pictures`]).
@@ -1172,45 +1183,63 @@ impl<'app> GlowWinitRunning<'app> {
         } = self;
         let egui_ctx = &integration.egui_ctx;
         app.show_pictures(egui_ctx, integration.time(started));
-        let textures = egui_ctx.tex_manager().write().take_delta();
+        let mut textures = egui_ctx.tex_manager().write().take_delta();
 
         let mut glutin = glutin.borrow_mut();
+        let mut painter = painter.borrow_mut();
         let GlutinWindowContext {
             viewports,
             graphics,
             ..
         } = &mut *glutin;
-        let surface = viewports
-            .get_mut(&ViewportId::ROOT)
-            .and_then(|viewport| viewport.surface.as_mut());
-        let (Some(surface), Some(last)) = (surface, on_screen.get_mut(&ViewportId::ROOT)) else {
-            return Ok(EventResult::Wait);
-        };
-        if last.shows_any(&textures) {
+        let wake = wake.entry(ViewportId::ROOT).or_default();
+        if let Some(surface) = viewports
+            .get(&ViewportId::ROOT)
+            .and_then(|viewport| viewport.surface.as_ref())
+            .filter(|_| !textures.set.is_empty())
+        {
             graphics.make_current(surface);
-            let painted = painter.borrow_mut().paint_again(
-                surface,
-                last.look.size,
-                last.look.pixels_per_point,
-                last.look.clear_color,
-                &textures,
-                || egui_ctx.tessellate(last.shapes.clone(), last.look.pixels_per_point),
-            );
-            last.outdated = !painted;
-            graphics.present(surface)?;
-            last.at = Instant::now();
-            if let Some(pace) = pace.get_mut(&ViewportId::ROOT) {
-                pace.shown(interval);
-            }
-        } else if !textures.is_empty() {
-            graphics.make_current(surface);
-            painter.borrow_mut().update_textures(&textures);
+            painter.set_textures(&textures.set);
         }
-        if !last.does_without(&textures.free) {
-            last.textures = None;
+        let changed = !textures.is_empty();
+        let unchanged = egui::TexturesDelta::default();
+        let mut drawn = false;
+        for (id, viewport) in viewports.iter_mut() {
+            let last = on_screen.get_mut(id).or(viewport.last.as_mut());
+            let (Some(surface), Some(last)) = (viewport.surface.as_mut(), last) else {
+                continue;
+            };
+            if last.look.shown && last.shows_any(&textures) {
+                graphics.make_current(surface);
+                let painted = painter.paint_again(
+                    surface,
+                    last.look.size,
+                    last.look.pixels_per_point,
+                    last.look.clear_color,
+                    &unchanged,
+                    last.meshes.primitives(),
+                );
+                last.outdated = !painted;
+                graphics.present(surface)?;
+                last.at = Instant::now();
+                drawn = true;
+                if let Some(pace) = pace.get_mut(&ViewportId::ROOT) {
+                    pace.shown(interval);
+                }
+                if last.outdated {
+                    // The driver couldn't draw it: that is worth another try.
+                    wake.at(Instant::now() + OnScreen::MAX_AGE);
+                }
+            }
+            if !last.does_without(&textures.free) {
+                last.textures = None;
+            }
+        }
+        textures.set.clear();
+        if changed && !(drawn && textures.free.is_empty()) {
+            painter.update_textures(&textures);
         }
 
-        let wake = wake.entry(ViewportId::ROOT).or_default();
         wake.pictures = app.pictures_due().map(|time| integration.at(time));
         Ok(match wake.next() {
             Some(next) => EventResult::RepaintAt(window_id, next),
@@ -1350,8 +1379,12 @@ impl<'app> GlowWinitRunning<'app> {
                 | E::Touch(_)
                 | E::AxisMotion { .. }
         ) {
-            if let Some(last) = viewport_id.and_then(|id| self.on_screen.get_mut(&id)) {
-                last.outdated = true;
+            if let Some(id) = viewport_id {
+                let viewport = glutin.viewports.get_mut(&id);
+                let theirs = viewport.and_then(|v| v.last.as_mut());
+                if let Some(last) = self.on_screen.get_mut(&id).or(theirs) {
+                    last.outdated = true;
+                }
             }
         }
 
@@ -1518,6 +1551,7 @@ impl GlutinWindowContext {
                 surface: None,
                 window: window.map(Arc::new),
                 egui_winit: None,
+                last: None,
             },
         );
 
@@ -1537,6 +1571,13 @@ impl GlutinWindowContext {
 
         Ok(slf)
     }
+
+    /// RustCord: see [`Self::changed_textures`].
+    fn note_changed(&mut self, textures: &egui::TexturesDelta) {
+        let set = textures.set.iter().map(|(id, _)| id);
+        self.changed_textures.extend(set.chain(&textures.free));
+    }
+
     /// Create a surface, window, and winit integration for all viewports lacking any of that.
     ///
     /// Errors will be logged.
@@ -1767,6 +1808,7 @@ fn initialize_or_update_viewport(
                 window: None,
                 egui_winit: None,
                 surface: None,
+                last: None,
             })
         }
 
@@ -1789,6 +1831,7 @@ fn initialize_or_update_viewport(
                 viewport.surface = None;
                 viewport.window = None;
                 viewport.egui_winit = None;
+                viewport.last = None;
             }
 
             viewport.deferred_commands.append(&mut delta_commands);
@@ -1817,7 +1860,7 @@ fn render_immediate_viewport(
 
     let viewport_id = ids.this;
 
-    {
+    let made = {
         let mut glutin = glutin.borrow_mut();
 
         initialize_or_update_viewport(
@@ -1828,34 +1871,37 @@ fn render_immediate_viewport(
             None,
         );
 
-        let ret = event_loop_context::with_current_event_loop(|event_loop| {
+        event_loop_context::with_current_event_loop(|event_loop| {
             glutin.initialize_window(viewport_id, event_loop)
-        });
+        })
+    };
 
-        if let Some(Err(err)) = ret {
-            log::error!(
-                "Failed to initialize a window for immediate viewport {viewport_id:?}: {err}"
-            );
-            // RustCord: the callback has to run whatever happens (egui panics
-            // otherwise), so it hears that its window closes.
-            let mut info = ViewportInfo {
-                parent: Some(ids.parent),
-                ..Default::default()
-            };
-            info.events.push(egui::ViewportEvent::Close);
-            let input = egui::RawInput {
-                viewport_id,
-                viewports: std::iter::once((viewport_id, info)).collect(),
-                time: Some(beginning.elapsed().as_secs_f64()),
-                ..Default::default()
-            };
-            drop(glutin);
-            let output = egui_ctx.run(input, |ctx| viewport_ui_cb(ctx));
+    if let Some(Err(err)) = made {
+        log::error!("Failed to initialize a window for immediate viewport {viewport_id:?}: {err}");
+        // RustCord: the callback has to run whatever happens (egui panics
+        // otherwise), so it hears that its window closes.
+        let mut info = ViewportInfo {
+            parent: Some(ids.parent),
+            ..Default::default()
+        };
+        info.events.push(egui::ViewportEvent::Close);
+        let input = egui::RawInput {
+            viewport_id,
+            viewports: std::iter::once((viewport_id, info)).collect(),
+            time: Some(beginning.elapsed().as_secs_f64()),
+            ..Default::default()
+        };
+        let output = egui_ctx.run(input, |ctx| viewport_ui_cb(ctx));
+        let mut glutin = glutin.borrow_mut();
+        glutin.note_changed(&output.textures_delta);
+        if glutin.graphics.is_lost() {
+            glutin.card_lost = true;
+        } else {
             painter
                 .borrow_mut()
                 .update_textures(&output.textures_delta);
-            return;
         }
+        return;
     }
 
     let input = {
@@ -1896,17 +1942,14 @@ fn render_immediate_viewport(
     // ---------------------------------------------------
 
     let mut glutin = glutin.borrow_mut();
+    glutin.note_changed(&textures_delta);
 
     let GlutinWindowContext {
         graphics,
         viewports,
-        changed_textures,
         card_lost,
         ..
     } = &mut *glutin;
-
-    changed_textures.extend(textures_delta.set.iter().map(|(id, _)| *id));
-    changed_textures.extend(&textures_delta.free);
 
     let Some(viewport) = viewports.get_mut(&viewport_id) else {
         return;
@@ -1934,25 +1977,69 @@ fn render_immediate_viewport(
         );
     }
 
-    if window.is_minimized() == Some(true) {
-        // RustCord: nobody sees it.
+    // RustCord: as in `run_ui_and_paint`, a frame that nobody sees or that
+    // looks like the one on screen isn't drawn.
+    let look = Look {
+        size: screen_size_in_pixels,
+        pixels_per_point,
+        clear_color: [0.0; 4],
+        shown: window.is_minimized() != Some(true),
+        text_lcd: egui_glow::painter::TEXT_LCD.load(std::sync::atomic::Ordering::Relaxed),
+        emoji_pictures: egui::epaint::emoji::generation(),
+    };
+    let unchanged = textures_delta.is_empty()
+        && viewport
+            .last
+            .as_ref()
+            .is_some_and(|last| last.textures.is_some() && last.shows(&look, &shapes));
+    if !look.shown {
         painter.borrow_mut().update_textures(&textures_delta);
-    } else {
-        let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
-        painter.borrow_mut().paint(
+        viewport.last = Some(OnScreen {
+            look,
+            meshes: Meshes::default(),
+            at: Instant::now(),
+            textures: None,
+            outdated: false,
+            resting: false,
+        });
+    } else if !unchanged {
+        let mut meshes = viewport
+            .last
+            .take()
+            .map(|last| last.meshes)
+            .unwrap_or_default();
+        meshes.update(egui_ctx, pixels_per_point, true, shapes);
+        let painted = painter.borrow_mut().paint(
             surface,
             screen_size_in_pixels,
             pixels_per_point,
-            [0.0, 0.0, 0.0, 0.0],
-            &clipped_primitives,
+            look.clear_color,
+            meshes.primitives(),
             &textures_delta,
         );
+        if !painted {
+            // The driver couldn't draw it: that is worth another try.
+            egui_ctx.request_repaint_after_for(OnScreen::MAX_AGE, ids.parent);
+        }
+        let last = viewport.last.insert(OnScreen {
+            look,
+            at: Instant::now(),
+            textures: Some(textures_of(meshes.primitives())),
+            meshes,
+            outdated: !painted,
+            resting: false,
+        });
+        if !last.does_without(&textures_delta.free) {
+            last.textures = None;
+        }
 
         crate::profile_scope!("swap_buffers");
         if let Err(err) = graphics.present(surface) {
             log::error!("swap_buffers failed: {err}");
             *card_lost |= matches!(err, crate::Error::GraphicsCardLost);
         }
+    } else if let Some(last) = &viewport.last {
+        last.meshes.ask_again();
     }
 
     egui_winit.handle_platform_output(window, platform_output);

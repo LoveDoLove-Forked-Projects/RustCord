@@ -2908,7 +2908,7 @@ impl RustCord {
     pub(crate) fn status_interaction(&mut self, user: Id, source: ReplySource, status: &str, replied: bool, input: &str) {
         let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
         let content = status_quote(replied, &name, source, status) + input;
-        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content, nonce });
         self.toast_success(crate::i18n::tr(if replied { "Reply sent" } else { "Reaction sent" }));
@@ -2918,7 +2918,7 @@ impl RustCord {
     /// panel, the full profile): the quote goes into your DM's message box.
     fn reply_to_status_in_dm(&mut self, user: Id, source: ReplySource, status: &str) {
         let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
-        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         self.full_profile = None;
         match dm {
             Some(ch) => {
@@ -2968,7 +2968,7 @@ impl RustCord {
             Ok(link) => link,
             Err(e) => return self.toast(crate::i18n::trf("Couldn't create an invite: {error}", &[("error", &e)]), true),
         };
-        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
         // (No toast: on Discord the menu closes and the invite shows up in the DM.)
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content: link, nonce });
@@ -4250,7 +4250,7 @@ impl RustCord {
     /// `PUT /users/@me/clan`. Shown right away; the gateway's USER_UPDATE
     /// confirms it.
     pub fn set_server_tag(&mut self, choice: Option<Id>) {
-        let pg = choice.map(|g| self.primary_guild_of(g));
+        let pg = choice.map(|g| Box::new(self.primary_guild_of(g)));
         self.api("set_server_tag", reqwest::Method::PUT, "/users/@me/clan", Some(super::profile_editor::server_tag_body(choice)));
         if let Some(me) = self.store.me.as_mut() {
             me.primary_guild = pg.clone();

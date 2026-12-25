@@ -1906,14 +1906,16 @@ mod win {
     }
 
     /// The window's taskbar / Alt+Tab (big) and title (small) icons, taken
-    /// from the exe's own icon at exactly the sizes Windows asks for.
+    /// from the exe's own icon at exactly the sizes Windows asks for. Windows
+    /// opened later (a call's own) are of the same class, and have them too.
     pub fn set_window_icons(hwnd: isize) {
         unsafe {
             let hinst = GetModuleHandleW(std::ptr::null());
-            for (kind, cx, cy) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
+            for (kind, class, cx, cy) in [(ICON_BIG, GCLP_HICON, SM_CXICON, SM_CYICON), (ICON_SMALL, GCLP_HICONSM, SM_CXSMICON, SM_CYSMICON)] {
                 let icon = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, GetSystemMetrics(cx), GetSystemMetrics(cy), LR_DEFAULTCOLOR);
                 if !icon.is_null() {
                     SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, icon as LPARAM);
+                    SetClassLongPtrW(hwnd as HWND, class, icon as isize);
                 }
             }
         }

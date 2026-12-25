@@ -4,7 +4,7 @@
 //! puts it into the texture the last frame drew.
 
 use eframe::egui::epaint::{VideoColors, VideoFormat, VideoImage};
-use eframe::egui::{Context, TextureHandle, TextureOptions};
+use eframe::egui::{Context, TextureHandle, TextureOptions, ViewportId};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -23,20 +23,22 @@ pub struct LivePicture {
     /// into the same memory: new memory is cleared by the system first, 8 MB
     /// of it for a 1080p frame.
     flipped: Arc<Vec<u8>>,
-    /// The last pass that drew it (or would have, had it been there).
-    drawn: Cell<u64>,
+    /// The window that drew it last (or would have, had it been there), and in
+    /// which of its passes: each window counts its own.
+    drawn: Cell<(ViewportId, u64)>,
 }
 
 impl LivePicture {
     /// The texture, to be drawn in this frame.
     pub fn drawn(&self, ctx: &Context) -> Option<TextureHandle> {
-        self.drawn.set(ctx.cumulative_pass_nr());
+        self.drawn.set((ctx.viewport_id(), ctx.cumulative_pass_nr()));
         self.texture.clone()
     }
 
     /// Whether the last frame drew it. To be asked between frames.
     pub fn on_screen(&self, ctx: &Context) -> bool {
-        self.drawn.get() + 1 == ctx.cumulative_pass_nr()
+        let (window, pass) = self.drawn.get();
+        pass + 1 == ctx.cumulative_pass_nr_for(window)
     }
 
     /// Shows `frame`, if it shows another; `mirrored`, flipped left to right
@@ -92,7 +94,7 @@ impl LivePicture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::ImageData;
+    use eframe::egui::{self, ImageData};
 
     fn frame(width: u32, height: u32, seq: u64) -> voice::VideoFrame {
         let rgba = (1..=width * height).flat_map(|p| [p as u8, 0, 0, 255]).collect::<Vec<u8>>();
@@ -146,6 +148,37 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| drop(picture.drawn(ctx)));
         assert!(picture.on_screen(&ctx));
         let _ = ctx.run(Default::default(), |_| {});
+        assert!(!picture.on_screen(&ctx));
+    }
+
+    #[test]
+    fn a_second_window_counts_its_own_frames() {
+        Context::set_immediate_viewport_renderer(|ctx, mut window| {
+            let id = window.ids.this;
+            let viewports = std::iter::once((id, Default::default())).collect();
+            let _ = ctx.run(egui::RawInput { viewport_id: id, viewports, ..Default::default() }, |ctx| (window.viewport_ui_cb)(ctx));
+        });
+        let ctx = Context::default();
+        ctx.set_embed_viewports(false);
+        let picture = LivePicture::default();
+        let frame = |second: bool, draws: bool| {
+            let _ = ctx.run(Default::default(), |ctx| {
+                if second {
+                    ctx.show_viewport_immediate(ViewportId::from_hash_of("call"), Default::default(), |ctx, _| {
+                        if draws {
+                            drop(picture.drawn(ctx));
+                        }
+                    });
+                }
+            });
+        };
+        frame(false, false);
+        frame(false, false);
+        for _ in 0..2 {
+            frame(true, true);
+            assert!(picture.on_screen(&ctx));
+        }
+        frame(true, false);
         assert!(!picture.on_screen(&ctx));
     }
 }

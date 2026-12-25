@@ -17,6 +17,9 @@ mod glow_integration;
 mod graphics;
 
 #[cfg(feature = "glow")]
+mod meshes;
+
+#[cfg(feature = "glow")]
 pub use {
     glow_integration::DISPLAY_HZ,
     graphics::{graphics, prepare, OPENGL},

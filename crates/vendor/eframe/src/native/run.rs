@@ -173,6 +173,11 @@ impl<T: WinitApp> WinitAppWrapper<T> {
 
         self.windows_next_repaint_times
             .retain(|window_id, repaint_time| {
+                if now >= *repaint_time {
+                    if let Some(until) = self.winit_app.can_wait(*window_id, now) {
+                        *repaint_time = until;
+                    }
+                }
                 if now < *repaint_time {
                     return true; // not yet ready
                 };

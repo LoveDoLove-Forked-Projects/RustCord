@@ -110,6 +110,12 @@ pub trait WinitApp {
         EventResult::Wait
     }
 
+    /// RustCord: how long a frame of this window that is wanted now can wait.
+    /// The system isn't asked for one that would come too early.
+    fn can_wait(&self, _window_id: WindowId, _now: Instant) -> Option<Instant> {
+        None
+    }
+
     /// RustCord: until when a move of the pointer is nothing to wake up for
     /// (see [`super::pointer`]'s `Quiet`).
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

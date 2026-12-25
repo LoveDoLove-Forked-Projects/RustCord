@@ -1,6 +1,8 @@
 //! In-memory client state: guilds, channels, bounded message caches,
 //! permissions and typing indicators.
 
+use crate::box_map::BoxMap;
+use crate::channels::Channels;
 use discord::model::{
     channel_kind, permissions, Activity, Channel, DisplayNameStyle, Guild, Id, Message, Presence, Reaction, ReactionEmoji,
     Relationship, Role, User,
@@ -384,6 +386,10 @@ struct ChannelList {
 /// What was worked out from the store, for the [`Store::version`] it had then.
 type Memo<T> = std::cell::RefCell<Option<(u64, T)>>;
 
+/// A folder of the server list (its ID, name and colour) with its servers, or
+/// a server on its own (without an ID).
+pub type RailRow = (Option<u64>, Option<String>, Option<u32>, Vec<Id>);
+
 #[derive(Default)]
 pub struct Store {
     /// Goes up when anything in here may have changed since the last frame
@@ -394,6 +400,7 @@ pub struct Store {
     dm_memo: Memo<Rc<[Id]>>,
     mentions_memo: Memo<Rc<HashMap<Id, u32>>>,
     requests_memo: Memo<usize>,
+    rail_memo: Memo<Rc<[RailRow]>>,
     channel_rows_memo: std::cell::RefCell<HashMap<Id, ChannelList>>,
     /// Whether each guild has unread channels, before server mutes.
     unread_memo: std::cell::RefCell<(u64, HashMap<Id, bool>)>,
@@ -409,7 +416,7 @@ pub struct Store {
     /// or one that stopped being available counts the same), so the emoji
     /// picker knows to look again.
     pub emoji_rev: u64,
-    pub channels: HashMap<Id, Channel>,
+    pub channels: Channels,
     pub messages: HashMap<Id, ChannelMessages>,
     /// Your own role ids per guild, for permission checks.
     pub my_roles: HashMap<Id, Vec<Id>>,
@@ -421,7 +428,7 @@ pub struct Store {
     pub lurking: HashSet<Id>,
     /// Servers Discord says are down for now (their channels aren't known).
     pub unavailable_guilds: HashSet<Id>,
-    pub users: HashMap<Id, User>,
+    pub users: BoxMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
     pub muted_guilds: HashSet<Id>,
@@ -2010,13 +2017,30 @@ impl Store {
 
     /// Message requests, spam left out. (Kept, as [`Self::dm_list`] is.)
     pub fn message_requests(&self) -> usize {
-        self.kept(&self.requests_memo, || self.channels.values().filter(|c| c.is_message_request && !c.is_spam).count())
+        self.kept(&self.requests_memo, || self.channels.private().filter(|c| c.is_message_request && !c.is_spam).count())
+    }
+
+    /// The server list's rows: folders from settings-proto if RustCord has
+    /// them, else READY's order. (Kept, as [`Self::dm_list`] is.)
+    pub fn rail_rows(&self) -> Rc<[RailRow]> {
+        self.kept(&self.rail_memo, || {
+            let folders: Vec<RailRow> = self
+                .folders
+                .iter()
+                .map(|f| (f.id, f.name.clone(), f.color, f.guild_ids.iter().copied().filter(|g| self.guilds.contains_key(g)).collect::<Vec<Id>>()))
+                .filter(|l| !l.3.is_empty())
+                .collect();
+            let placed: HashSet<Id> = folders.iter().flat_map(|l| l.3.iter().copied()).collect();
+            // Newly joined servers (not in any folder yet) go on top, like Discord.
+            let loose = self.guild_order.iter().copied().filter(|g| !placed.contains(g)).map(|g| (None, None, None, vec![g]));
+            loose.chain(folders).collect()
+        })
     }
 
     fn dm_list_now(&self) -> Vec<Id> {
         let mut dms: Vec<&Channel> = self
             .channels
-            .values()
+            .private()
             .filter(|c| c.guild_id.is_none() && !c.is_message_request && matches!(c.kind, channel_kind::DM | channel_kind::GROUP_DM))
             .collect();
         dms.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));

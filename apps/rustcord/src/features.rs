@@ -2318,7 +2318,7 @@ impl RustCord {
     /// Open the DM with `user` and, if `text` isn't empty, send it there.
     pub fn open_dm_with(&mut self, user: Id, text: String) {
         self.profile = None;
-        let existing = self.store.channels.values().find(|c| {
+        let existing = self.store.channels.private().find(|c| {
             c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)
         });
         match existing.map(|c| c.id) {

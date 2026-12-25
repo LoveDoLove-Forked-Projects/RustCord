@@ -830,7 +830,7 @@ impl RustCord {
 
     /// The friend menus' calls, in your DM with them as Discord's.
     fn call_friend(&mut self, user: Id, video: bool) {
-        let dm = self.store.channels.values().find(|c| c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         match dm {
             Some(ch) if video => self.start_dm_video_call(ch),
             Some(ch) => self.start_dm_call(ch),
@@ -1245,7 +1245,7 @@ impl RustCord {
     /// friendship with, waiting for you to accept or ignore them.
     pub fn message_requests_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
-        let all: Vec<discord::model::Channel> = self.store.channels.values().filter(|c| c.is_message_request).cloned().collect();
+        let all: Vec<discord::model::Channel> = self.store.channels.private().filter(|c| c.is_message_request).cloned().collect();
         let spam = all.iter().filter(|c| c.is_spam).count();
         let spam_tab = self.requests_spam;
         let mut reqs: Vec<discord::model::Channel> = all.into_iter().filter(|c| c.is_spam == spam_tab).collect();

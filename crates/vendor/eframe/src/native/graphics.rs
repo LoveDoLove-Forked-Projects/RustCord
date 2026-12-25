@@ -137,6 +137,16 @@ impl Graphics {
         }
     }
 
+    /// Whether nothing can be drawn any more: a window that refuses the
+    /// OpenGL context takes it along.
+    pub fn is_lost(&self) -> bool {
+        match self {
+            Self::Gl(gl) => gl.current.is_none() && gl.not_current.is_none(),
+            #[cfg(target_os = "windows")]
+            Self::D3d11(_) => false,
+        }
+    }
+
     pub fn create_surface(&mut self, window: &Window) -> Result<Surface> {
         let size: (u32, u32) = window.inner_size().into();
         let handle = window
@@ -561,8 +571,8 @@ impl Painter {
     }
 
     /// Draws what [`Self::paint`] drew last on this window again, after these
-    /// changes to its textures. `clipped_primitives` makes what that was once
-    /// more, if it isn't there any longer.
+    /// changes to its textures. `clipped_primitives` is what that was, if the
+    /// card doesn't have it any longer.
     pub fn paint_again(
         &mut self,
         surface: &mut Surface,
@@ -570,7 +580,7 @@ impl Painter {
         pixels_per_point: f32,
         background: [f32; 4],
         textures: &egui::TexturesDelta,
-        clipped_primitives: impl FnOnce() -> Vec<egui::ClippedPrimitive>,
+        clipped_primitives: &[egui::ClippedPrimitive],
     ) -> bool {
         crate::profile_function!();
         self.set_textures(&textures.set);
@@ -582,8 +592,15 @@ impl Painter {
             _ => false,
         };
         if !painted {
-            let (none, all) = (egui::TexturesDelta::default(), clipped_primitives());
-            painted = self.paint(surface, size, pixels_per_point, background, &all, &none);
+            let none = egui::TexturesDelta::default();
+            painted = self.paint(
+                surface,
+                size,
+                pixels_per_point,
+                background,
+                clipped_primitives,
+                &none,
+            );
         }
         self.free_textures(&textures.free);
         painted
@@ -607,7 +624,7 @@ impl Painter {
         }
     }
 
-    fn set_textures(&mut self, set: &[(egui::TextureId, egui::epaint::ImageDelta)]) {
+    pub fn set_textures(&mut self, set: &[(egui::TextureId, egui::epaint::ImageDelta)]) {
         for (id, delta) in set {
             match self {
                 Self::Gl(painter) => painter.set_texture(*id, delta),

@@ -748,6 +748,18 @@ impl Painter {
 
                 self.upload_texture_srgb(delta.pos, image.size, delta.options, &data);
             }
+            // RustCord: a frame of a video. (Nobody should bring one that has
+            // yet to be turned into colors, see `VideoFormat::Nv12`.)
+            egui::ImageData::Video(image) => match image.format {
+                egui::epaint::VideoFormat::Rgba => {
+                    self.upload_texture_srgb(delta.pos, image.size, delta.options, &image.bytes);
+                }
+                egui::epaint::VideoFormat::Nv12(_) => {
+                    let image = image.to_color_image();
+                    let data: &[u8] = bytemuck::cast_slice(image.pixels.as_ref());
+                    self.upload_texture_srgb(delta.pos, image.size, delta.options, data);
+                }
+            },
         };
     }
 

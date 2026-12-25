@@ -22,11 +22,19 @@ cbuffer Frame : register(b0) {
 cbuffer Mesh : register(b1) {
     // How to draw glyphs. 0: this isn't the font texture; 1: grayscale
     // antialiasing; 2: LCD subpixel antialiasing, red on the left; 3: blue
-    // on the left.
+    // on the left. -1: it isn't, and it is a frame of a video in NV12.
     float font;
+    // What a video's brightnesses and colours stand for (see epaint's
+    // `VideoColors`).
+    float black;
+    float light;
+    float4 from_chroma;
 };
 
 Texture2D picture : register(t0);
+// The blueness and redness of a frame of a video; `picture` has the
+// brightness.
+Texture2D chroma : register(t1);
 SamplerState filtering : register(s0);
 
 struct Corner {
@@ -163,6 +171,22 @@ float3 srgb_from_linear(float3 color) {
     return color < 0.0031308 ? low : high;
 }
 
+float brightness(float2 tc) {
+    return picture.SampleLevel(filtering, tc, 0.0).r;
+}
+
+// A frame of a video, of which this pixel covers `covers`.
+float3 video(float2 tc, float2 covers) {
+    // It has no mipmaps. Where a pixel covers more than one of its own, four
+    // samples spread over them keep fine lines from flickering.
+    float2 size;
+    picture.GetDimensions(size.x, size.y);
+    float2 d = 0.25 * max(covers - 1.0 / size, 0.0);
+    float bright = 0.25 * (brightness(tc - d) + brightness(tc + d) + brightness(tc + float2(d.x, -d.y)) + brightness(tc + float2(-d.x, d.y)));
+    float2 c = chroma.SampleLevel(filtering, tc, 0.0).rg - 128.0 / 255.0;
+    return saturate((bright - black) * light + float3(from_chroma.x * c.y, -dot(from_chroma.yz, c), from_chroma.w * c.x));
+}
+
 // The font texture holds coverage ^ 0.45 for glyphs; this is the coverage
 // itself. (It has no mipmaps.)
 float glyph_coverage(float2 tc) {
@@ -184,7 +208,13 @@ Output pixel(Pixel pixel) {
 
     // (The font texture holds nothing but opacities.)
     float4 texel = picture.Sample(filtering, tc);
-    float4 color = pixel.color * (font > 0.5 ? texel.a : float4(srgb_from_linear(texel.rgb), texel.a));
+    texel = font > 0.5 ? texel.a : float4(srgb_from_linear(texel.rgb), texel.a);
+    float2 covers = fwidth(tc);
+    [branch]
+    if (font < 0.0) {
+        texel = float4(video(tc, covers), 1.0);
+    }
+    float4 color = pixel.color * texel;
     [branch]
     if (pixel.kind != 0) {
         color *= shape_coverage(pixel);

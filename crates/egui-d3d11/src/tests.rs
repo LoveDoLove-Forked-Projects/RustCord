@@ -110,6 +110,43 @@ fn a_frame() {
     }
 }
 
+/// A frame of a video, in the format it was decoded into, has the colours it
+/// would have on a renderer that only takes those.
+#[test]
+fn a_video() {
+    let mut painter = Painter::new(Device::new().unwrap()).unwrap();
+    let size = [16, 8];
+    let mut window = surface(&painter.device, size);
+    let everywhere = rect(0.0, 0.0, 16.0, 8.0);
+    let video = |first: u8, size: [usize; 2]| {
+        let [width, height] = size;
+        let brightness = (0..width * height).map(|i| (i * 7) as u8 ^ first);
+        // Each pair of rows has one colour, so filtering finds nothing to mix.
+        let chroma = (0..height / 2).flat_map(|row| [(row * 60) as u8 ^ first, 255 - (row * 50) as u8]).flat_map(|c| [c]).collect::<Vec<_>>();
+        let chroma = chroma.chunks(2).flat_map(|pair| pair.repeat(width / 2)).collect::<Vec<_>>();
+        VideoImage { size, format: VideoFormat::Nv12(VideoColors::BT601), bytes: std::sync::Arc::new(brightness.chain(chroma).collect()) }
+    };
+    let options = TextureOptions::NEAREST;
+    let set = |painter: &mut Painter, image: ImageData| painter.set_texture(TextureId::User(1), &ImageDelta { image, options, pos: None });
+    // Then the next frame, one of another size, and an ordinary picture.
+    for (first, size_now) in [(0, [16, 8]), (91, [16, 8]), (91, [8, 4]), (5, [16, 8])] {
+        let frame = video(first, size_now);
+        set(&mut painter, frame.clone().into());
+        let mesh = quad(everywhere, everywhere, TextureId::User(1), Color32::WHITE);
+        painter.paint(&mut window, size, 1.0, [0.0, 0.0, 0.0, 1.0], &[mesh]);
+        let (drawn, wanted) = (painter.read(&window).unwrap(), frame.to_color_image());
+        for (i, got) in drawn.pixels.iter().enumerate() {
+            let (x, y) = (i % 16 * size_now[0] / 16, i / 16 * size_now[1] / 8);
+            let want = wanted[(x, y)];
+            let off = got.to_array().iter().zip(want.to_array()).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+            assert!(off <= 1, "{got:?} at {x}, {y} instead of {want:?}");
+        }
+        set(&mut painter, ImageData::Color(std::sync::Arc::new(ColorImage::new([2, 2], Color32::GOLD))));
+        painter.paint_again(&mut window, size, 1.0, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(painter.read(&window).unwrap()[(3, 3)], Color32::GOLD);
+    }
+}
+
 /// A frame drawn again shows what its textures hold by then, on the same
 /// window only.
 #[test]

@@ -19,10 +19,12 @@ mod graphics;
 #[cfg(feature = "glow")]
 pub use {
     glow_integration::DISPLAY_HZ,
-    graphics::{graphics, OPENGL},
+    graphics::{graphics, prepare, OPENGL},
 };
 
 pub use pointer::pointer_over;
+pub use winit_integration::new_picture;
 
 #[cfg(feature = "wgpu")]
 mod wgpu_integration;
+

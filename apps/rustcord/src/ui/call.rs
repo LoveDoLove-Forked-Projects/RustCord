@@ -610,7 +610,7 @@ impl RustCord {
         // without its picture looked like the streamer's own a second time).
         let on_stage = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
         let watched: Vec<(Id, Option<egui::TextureHandle>)> =
-            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.clone())).collect();
+            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.drawn(&ctx))).collect();
         let in_this_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
         for tile in tiles.iter_mut() {
             if !tile.screen {

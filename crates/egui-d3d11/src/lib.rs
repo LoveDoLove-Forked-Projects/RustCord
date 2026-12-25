@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 
-use egui::epaint::{GpuShape, ImageDelta, Primitive, TextureAtlas, Vertex};
+use egui::epaint::{GpuShape, ImageDelta, Primitive, TextureAtlas, Vertex, VideoColors, VideoFormat, VideoImage};
 use egui::{ClippedPrimitive, ImageData, TextureFilter, TextureId, TextureOptions, TextureWrapMode};
 use egui_glow::painter::{TextGray, CPU_SHAPES, PAINTED, TEXT_LCD};
 use windows::core::{s, Interface, PCSTR};
@@ -31,6 +31,35 @@ mod tests;
 /// shader.hlsl, compiled.
 const VERTEX_SHADER: &[u8] = include_bytes!("vertex.cso");
 const PIXEL_SHADER: &[u8] = include_bytes!("pixel.cso");
+
+/// A [`Device`] that is being made on a thread of its own: that takes the
+/// driver a good 200 ms, in which there is a window to make.
+pub struct Coming(std::thread::JoinHandle<Result<Handed>>);
+
+/// A [`Device`] nobody has used yet.
+struct Handed(Device);
+
+// SAFETY: a device isn't tied to the thread that made it. It is only not to be
+// used by two at once, and the one that made it is done.
+unsafe impl Send for Handed {}
+
+impl Coming {
+    /// Starts making one.
+    ///
+    /// # Errors
+    /// When there can be no more threads.
+    pub fn start() -> std::io::Result<Self> {
+        std::thread::Builder::new().name("graphics-start".into()).spawn(|| Device::new().map(Handed)).map(Self)
+    }
+
+    /// Waits for it, and gives the errors [`Device::new`] gives.
+    pub fn get(self) -> Result<Device> {
+        match self.0.join() {
+            Ok(made) => made.map(|Handed(device)| device),
+            Err(_) => Device::new(),
+        }
+    }
+}
 
 /// The graphics card, and what gives it work.
 #[derive(Clone)]
@@ -214,21 +243,39 @@ impl Drop for Surface {
 
 struct Texture {
     texture: ID3D11Texture2D,
-    view: [Option<ID3D11ShaderResourceView>; 1],
+    /// Of `texture`, and of a video's `chroma`.
+    view: [Option<ID3D11ShaderResourceView>; 2],
     filtering: [Option<ID3D11SamplerState>; 1],
     size: [usize; 2],
     format: DXGI_FORMAT,
     mipmaps: bool,
+    video: Option<Video>,
 }
 
-/// How egui's pictures are stored, and its font texture, which holds nothing
-/// but opacities: [`Texture::format`].
+/// The rest of a texture that is a frame of a video: `Texture::texture` is
+/// just its brightness.
+struct Video {
+    /// The blueness and redness of each two by two pixels.
+    chroma: ID3D11Texture2D,
+    colors: VideoColors,
+    /// shader.hlsl's `Mesh` with those.
+    kind: [Option<ID3D11Buffer>; 1],
+}
+
+/// How egui's pictures are stored, its font texture, which holds nothing but
+/// opacities, and the two parts of a video's frame: [`Texture::format`].
 const PICTURE: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 const FONT: DXGI_FORMAT = DXGI_FORMAT_A8_UNORM;
+const BRIGHTNESS: DXGI_FORMAT = DXGI_FORMAT_R8_UNORM;
+const CHROMA: DXGI_FORMAT = DXGI_FORMAT_R8G8_UNORM;
 
 /// The bytes one texel takes.
 fn texel(format: DXGI_FORMAT) -> usize {
-    if format == FONT { 1 } else { 4 }
+    match format {
+        FONT | BRIGHTNESS => 1,
+        CHROMA => 2,
+        _ => 4,
+    }
 }
 
 /// One mesh of a frame.
@@ -307,6 +354,28 @@ struct Frame {
     unused: [f32; 3],
 }
 
+/// shader.hlsl's `Mesh`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct MeshKind {
+    font: f32,
+    black: f32,
+    light: f32,
+    unused: f32,
+    from_chroma: [f32; 4],
+}
+
+impl MeshKind {
+    fn font(font: f32) -> Self {
+        Self { font, ..bytemuck::Zeroable::zeroed() }
+    }
+
+    fn video(colors: &VideoColors) -> Self {
+        let VideoColors { black, light, red, green: [blueness, redness], blue } = *colors;
+        Self { font: -1.0, black, light, unused: 0.0, from_chroma: [red, blueness, redness, blue] }
+    }
+}
+
 /// Holds the textures and draws every window.
 pub struct Painter {
     device: Device,
@@ -377,22 +446,14 @@ impl Painter {
             d.CreateBlendState(&blend, Some(&mut blending))?;
             d.CreateRasterizerState(&raster, Some(&mut rasterizer))?;
         }
-        let constants = |usage, bytes: &[u8]| -> Result<[Option<ID3D11Buffer>; 1]> {
-            let desc = D3D11_BUFFER_DESC { ByteWidth: bytes.len() as u32, Usage: usage, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
-            let data = D3D11_SUBRESOURCE_DATA { pSysMem: bytes.as_ptr().cast(), ..Default::default() };
-            let mut buffer = [None];
-            // SAFETY: as above, and `data` points at `ByteWidth` bytes.
-            unsafe { d.CreateBuffer(&desc, Some(&data), Some(&mut buffer[0]))? };
-            Ok(buffer)
-        };
-        let font = |mode: f32| constants(D3D11_USAGE_IMMUTABLE, bytemuck::bytes_of(&[mode, 0.0, 0.0, 0.0]));
+        let font = |mode: f32| device.constants(D3D11_USAGE_IMMUTABLE, bytemuck::bytes_of(&MeshKind::font(mode)));
         let painter = Self {
             vertex_shader: made(vertex_shader)?,
             pixel_shader: made(pixel_shader)?,
             layout: made(layout)?,
             blending: made(blending)?,
             rasterizer: made(rasterizer)?,
-            frame: constants(D3D11_USAGE_DEFAULT, &[0; size_of::<Frame>()])?,
+            frame: device.constants(D3D11_USAGE_DEFAULT, &[0; size_of::<Frame>()])?,
             frame_now: None,
             fonts: [font(0.0)?, font(1.0)?, font(2.0)?, font(3.0)?],
             vertices: Written::new(D3D11_BIND_VERTEX_BUFFER),
@@ -513,14 +574,18 @@ impl Painter {
 
         let context = &self.device.context;
         // What the last draw left set, so it isn't set again.
-        let (mut clip_now, mut texture_now, mut font_now) = (None, None, None);
+        let (mut clip_now, mut texture_now) = (None, None);
+        let mut kind_now: Option<&[Option<ID3D11Buffer>; 1]> = None;
         let mut filtering_now: Option<&ID3D11SamplerState> = None;
         for draw in &self.draws {
             let Some(texture) = self.textures.get(&draw.texture) else {
                 log::warn!("no texture {:?}", draw.texture);
                 continue;
             };
-            let font = if texture.format == FONT { draw.glyphs } else { 0 };
+            let kind = match &texture.video {
+                Some(video) => &video.kind,
+                None => &self.fonts[if texture.format == FONT { draw.glyphs } else { 0 }],
+            };
             // SAFETY: plain calls on live interfaces; the ranges are those
             // `take` has written.
             unsafe {
@@ -536,9 +601,9 @@ impl Painter {
                     context.PSSetSamplers(0, Some(&texture.filtering));
                     filtering_now = texture.filtering[0].as_ref();
                 }
-                if font_now != Some(font) {
-                    context.PSSetConstantBuffers(1, Some(&self.fonts[font]));
-                    font_now = Some(font);
+                if !kind_now.is_some_and(|now| std::ptr::eq(now, kind)) {
+                    context.PSSetConstantBuffers(1, Some(kind));
+                    kind_now = Some(kind);
                 }
                 context.DrawIndexed(draw.indices, draw.first_index, draw.first_vertex);
             }
@@ -594,6 +659,17 @@ impl Painter {
         let (format, pixels): (_, &[u8]) = match &delta.image {
             ImageData::Color(image) => (PICTURE, bytemuck::cast_slice(&image.pixels)),
             ImageData::Font(image) => (FONT, &image.pixels),
+            ImageData::Video(image) => match &image.format {
+                VideoFormat::Rgba => (PICTURE, &image.bytes),
+                VideoFormat::Nv12(colors) => {
+                    if delta.pos.is_some() {
+                        log::error!("a part of a video's frame");
+                    } else if let Err(why) = self.set_video(id, image, colors, delta.options) {
+                        log::error!("couldn't show a video's frame of {w}x{h}: {why}");
+                    }
+                    return;
+                }
+            },
         };
         assert_eq!(pixels.len(), w * h * texel(format), "a texture of {w}x{h} with other than that many pixels");
         if format == FONT && delta.pos.is_none() {
@@ -636,6 +712,33 @@ impl Painter {
             // SAFETY: a plain call; the view is of a texture made for it.
             unsafe { self.device.context.GenerateMips(texture.view[0].as_ref()) };
         }
+        Ok(())
+    }
+
+    /// Makes or changes a texture that is a frame of a video, which the
+    /// shader turns into colours.
+    fn set_video(&mut self, id: TextureId, image: &VideoImage, colors: &VideoColors, options: TextureOptions) -> Result<()> {
+        assert!(image.is_whole(), "a video's frame of {:?} with other than that many pixels", image.size);
+        let filtering = [Some(self.filtering(options)?)];
+        let (brightness, chroma) = image.bytes.split_at(image.size[0] * image.size[1]);
+        let parts = [(image.size, BRIGHTNESS, brightness), (image.size.map(|side| side / 2), CHROMA, chroma)];
+        if let Some(Texture { texture, filtering: old, size, video: Some(video), .. }) = self.textures.get_mut(&id) {
+            if *size == image.size && video.colors == *colors {
+                *old = filtering;
+                for (texture, (size, format, bytes)) in [&*texture, &video.chroma].into_iter().zip(parts) {
+                    // SAFETY: `bytes` are all of the texture's rows, one after
+                    // the other.
+                    unsafe { self.device.context.UpdateSubresource(texture, 0, None, bytes.as_ptr().cast(), (size[0] * texel(format)) as u32, 0) };
+                }
+                return Ok(());
+            }
+        }
+        let [brightness, chroma] = parts.map(|(size, format, bytes)| self.device.texture(size, format, false, bytes, filtering.clone()));
+        let (mut texture, mut chroma) = (brightness?, chroma?);
+        texture.view[1] = chroma.view[0].take();
+        let kind = self.device.constants(D3D11_USAGE_IMMUTABLE, bytemuck::bytes_of(&MeshKind::video(colors)))?;
+        texture.video = Some(Video { chroma: chroma.texture, colors: *colors, kind });
+        self.textures.insert(id, texture);
         Ok(())
     }
 
@@ -683,6 +786,17 @@ impl Painter {
     pub fn flush(&self) {
         // SAFETY: a plain call on a live interface.
         unsafe { self.device.context.Flush() };
+    }
+
+    /// Nothing will be drawn for a while: the driver gives back what it keeps
+    /// at hand for the next frames (7 MB with NVIDIA's). Drawing goes on as
+    /// before, the first frame a little later.
+    pub fn rest(&self) {
+        self.flush();
+        if let Ok(device) = self.device.device.cast::<IDXGIDevice3>() {
+            // SAFETY: a plain call on a live interface.
+            unsafe { device.Trim() };
+        }
     }
 
     /// The picture that was drawn last on the surface, before it is shown.
@@ -746,7 +860,7 @@ impl Device {
         };
         let row = (size[0] * texel(format)) as u32;
         let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: row, SysMemSlicePitch: 0 };
-        let (mut texture, mut view) = (None, [None]);
+        let (mut texture, mut view) = (None, [None, None]);
         // SAFETY: everything pointed at outlives the calls, and `pixels` has
         // `row` bytes for each of the texture's rows.
         unsafe {
@@ -757,8 +871,19 @@ impl Device {
                 self.context.UpdateSubresource(&texture, 0, None, pixels.as_ptr().cast(), row, 0);
             }
             self.device.CreateShaderResourceView(&texture, None, Some(&mut view[0]))?;
-            Ok(Texture { texture, view, filtering, size, format, mipmaps })
+            Ok(Texture { texture, view, filtering, size, format, mipmaps, video: None })
         }
+    }
+
+    /// Numbers for a shader.
+    fn constants(&self, usage: D3D11_USAGE, bytes: &[u8]) -> Result<[Option<ID3D11Buffer>; 1]> {
+        let desc = D3D11_BUFFER_DESC { ByteWidth: bytes.len() as u32, Usage: usage, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: bytes.as_ptr().cast(), ..Default::default() };
+        let mut buffer = [None];
+        // SAFETY: what is pointed at outlives the call, and `data` points at
+        // `ByteWidth` bytes.
+        unsafe { self.device.CreateBuffer(&desc, Some(&data), Some(&mut buffer[0]))? };
+        Ok(buffer)
     }
 }
 

@@ -782,11 +782,35 @@ impl RustCord {
                 }
                 sr.on_hover_cursor(CursorIcon::PointingHand);
             }
+            // A playing video only brings new pictures: the bar's next pixel
+            // and the time's next second are asked for here.
+            if st.playing {
+                let pixels = rail.width().max(1.0) * ui.ctx().pixels_per_point();
+                let pixel = st.duration.map_or(1.0, |d| d / f64::from(pixels));
+                let second = 1.0 - st.position.fract();
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(pixel.min(second).clamp(1.0 / 60.0, 1.0)));
+            }
         }
         // A click on the picture itself plays / pauses.
         if resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| !bar.contains(pos)) {
             actions.push(UiAction::VideoToggle(url.to_string()));
         }
+    }
+
+    /// Dev aid: RUSTCORD_DEV_VIDEO=<address> plays that video in the whole
+    /// window, once.
+    pub fn play_dev_video(&mut self) {
+        static PLAYED: std::sync::Once = std::sync::Once::new();
+        if PLAYED.is_completed() || self.current_channel.is_none() {
+            return;
+        }
+        PLAYED.call_once(|| {
+            let Ok(url) = crate::diagnostics::dev_var("RUSTCORD_DEV_VIDEO") else { return };
+            self.apply_action(UiAction::VideoToggle(url));
+            if let Some(player) = &mut self.video_player {
+                player.fullscreen = true;
+            }
+        });
     }
 
     /// The playing video filling the window (the player's full-screen

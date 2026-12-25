@@ -1158,8 +1158,9 @@ async fn group_call(em: Emitter) {
 fn hangout_voice() -> Value {
     let state = |id: u64, mute: bool, deaf: bool| json!({ "user_id": id.to_string(), "channel_id": C_HANGOUT.to_string(), "self_mute": mute, "self_deaf": deaf });
     let mut people = vec![state(CLIPPY, false, false)];
+    people[0]["self_stream"] = crate::diagnostics::dev_var_os("RUSTCORD_DEV_STREAM").is_some().into();
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
-        people.extend([state(FERRIS, true, false), state(CORRO, true, true), state(BOT, false, false)]);
+        people.extend([state(FERRIS, true, false), state(CORRO, true, true), state(BLOCKED, false, false)]);
     }
     Value::Array(people)
 }

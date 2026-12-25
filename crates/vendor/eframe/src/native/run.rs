@@ -10,7 +10,7 @@ use ahash::HashMap;
 
 #[cfg(target_os = "windows")]
 use super::pointer;
-use super::winit_integration::{UserEvent, WinitApp};
+use super::winit_integration::{heard_of_picture, UserEvent, WinitApp, PICTURES};
 use crate::{
     epi,
     native::{event_loop_context, winit_integration::EventResult},
@@ -31,6 +31,8 @@ fn create_event_loop(native_options: &mut epi::NativeOptions) -> Result<EventLoo
     // RustCord: nothing here wants the mouse's raw motion or the keyboard's
     // raw keys, and every one of them would wake the window's thread.
     event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
+    // RustCord: see [`super::winit_integration::new_picture`].
+    PICTURES.get_or_init(|| egui::mutex::Mutex::new(event_loop.create_proxy()));
     Ok(event_loop)
 }
 
@@ -240,6 +242,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         crate::profile_function!(match &event {
             UserEvent::RequestRepaint { .. } => "UserEvent::RequestRepaint",
+            UserEvent::NewPicture => "UserEvent::NewPicture",
             #[cfg(feature = "accesskit")]
             UserEvent::AccessKitActionRequest(_) => "UserEvent::AccessKitActionRequest",
         });
@@ -271,6 +274,10 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         log::trace!("Got outdated UserEvent::RequestRepaint");
                         Ok(EventResult::Wait) // old request - we've already repainted
                     }
+                }
+                UserEvent::NewPicture => {
+                    heard_of_picture();
+                    Ok(self.winit_app.new_picture())
                 }
                 #[cfg(feature = "accesskit")]
                 UserEvent::AccessKitActionRequest(request) => {

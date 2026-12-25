@@ -1906,8 +1906,7 @@ mod win {
     }
 
     /// The window's taskbar / Alt+Tab (big) and title (small) icons, taken
-    /// from the exe's own icon at exactly the sizes Windows asks for: the
-    /// one eframe sets is a single 256 px image Windows scales down roughly.
+    /// from the exe's own icon at exactly the sizes Windows asks for.
     pub fn set_window_icons(hwnd: isize) {
         unsafe {
             let hinst = GetModuleHandleW(std::ptr::null());

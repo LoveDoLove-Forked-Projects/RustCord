@@ -123,6 +123,10 @@ struct Pace {
     /// When the next frame may start.
     next: Instant,
 
+    /// When the next one may that only shows new pictures (see
+    /// [`epi::App::show_pictures`]).
+    pictures: Instant,
+
     /// The recent longest work of a drawn frame, waits for the display not
     /// counted; it shrinks a little with every frame.
     work: std::time::Duration,
@@ -131,8 +135,13 @@ struct Pace {
 impl Pace {
     /// A frame was just shown, on a display that takes one every `interval`.
     fn shown(&mut self, interval: std::time::Duration) {
+        let now = Instant::now();
         let lead = self.work * 5 / 4 + std::time::Duration::from_micros(1500);
-        self.next = Instant::now() + interval.saturating_sub(lead);
+        self.next = now + interval.saturating_sub(lead);
+        // Pictures that come one shortly after the other (two streams', say)
+        // are shown together. Sooner than the display's next frame, so that
+        // one that came late doesn't hold up all those after it.
+        self.pictures = now + interval.max(std::time::Duration::from_millis(8)) * 3 / 4;
     }
 }
 
@@ -145,9 +154,8 @@ struct OnScreen {
     look: Look,
     shapes: Vec<egui::epaint::ClippedShape>,
     at: Instant,
-    /// What it shows textures of, if some of them play (see
-    /// [`epi::App::pictures_due`]): only while it has them all can it be drawn
-    /// again.
+    /// What it shows textures of, in the main window: only while it has them
+    /// all can it be drawn again (see [`epi::App::show_pictures`]).
     textures: Option<Vec<egui::TextureId>>,
 }
 
@@ -179,6 +187,13 @@ impl OnScreen {
                 .iter()
                 .zip(shapes)
                 .all(|(a, b)| a.clip_rect == b.clip_rect && same_shape(&a.shape, &b.shape))
+    }
+
+    /// Whether any of these changes shows.
+    fn shows_any(&self, textures: &egui::TexturesDelta) -> bool {
+        self.textures
+            .as_ref()
+            .is_some_and(|shown| textures.set.iter().any(|(id, _)| shown.contains(id)))
     }
 
     /// Whether it could be drawn again once these textures are gone.
@@ -544,6 +559,13 @@ impl<'app> WinitApp for GlowWinitApp<'app> {
         }
     }
 
+    fn new_picture(&mut self) -> EventResult {
+        match &mut self.running {
+            Some(running) => running.new_picture(),
+            None => EventResult::Wait,
+        }
+    }
+
     fn quiet_until(&self) -> Option<Instant> {
         self.running.as_ref().and_then(|r| r.quiet)
     }
@@ -855,13 +877,18 @@ impl<'app> GlowWinitRunning<'app> {
             text_lcd: egui_glow::painter::TEXT_LCD.load(std::sync::atomic::Ordering::Relaxed),
             emoji_pictures: egui::epaint::emoji::generation(),
         };
-        // Update shared textures without tessellating or swapping the
-        // hidden root. Invalidate its cached frame for when it comes back.
-        let hidden = has_child && !shown && on_screen.contains_key(&viewport_id);
+        // Update shared textures without tessellating or swapping a hidden
+        // window. Invalidate its cached frame for when it comes back.
+        let hidden = !shown && on_screen.contains_key(&viewport_id);
         if hidden {
-            painter.update_textures(&textures_delta);
+            if !textures_delta.is_empty() {
+                graphics.make_current(surface);
+                painter.update_textures(&textures_delta);
+            }
             if let Some(last) = on_screen.get_mut(&viewport_id) {
-                last.look.shown = false;
+                if std::mem::replace(&mut last.look.shown, false) && !has_child {
+                    painter.rest();
+                }
             }
         }
         let unchanged = hidden || textures_delta.is_empty()
@@ -893,7 +920,8 @@ impl<'app> GlowWinitRunning<'app> {
                     look,
                     shapes,
                     at: Instant::now(),
-                    textures: pictures.map(|_| textures_of(&clipped_primitives)),
+                    textures: (viewport_id == ViewportId::ROOT)
+                        .then(|| textures_of(&clipped_primitives)),
                 },
             );
 
@@ -972,6 +1000,7 @@ impl<'app> GlowWinitRunning<'app> {
         // RustCord: when the next frame may start (see [`Pace`]).
         let pace = pace.entry(viewport_id).or_insert(Pace {
             next: started,
+            pictures: started,
             work: std::time::Duration::ZERO,
         });
         if unchanged {
@@ -1047,8 +1076,31 @@ impl<'app> GlowWinitRunning<'app> {
         }
     }
 
+    /// RustCord: see [`super::winit_integration::new_picture`].
+    fn new_picture(&mut self) -> EventResult {
+        let glutin = self.glutin.borrow();
+        let Some(&window_id) = glutin.window_from_viewport.get(&ViewportId::ROOT) else {
+            return EventResult::Wait;
+        };
+        let alone = glutin.viewports.len() == 1;
+        drop(glutin);
+        let now = Instant::now();
+        let last = self.on_screen.get(&ViewportId::ROOT);
+        let wake = self.wake.entry(ViewportId::ROOT).or_default();
+        match last {
+            // Nobody can see it. The frame that brings the window back, or
+            // the next one the app wants, has the newest.
+            Some(last) if alone && !last.look.shown => return EventResult::Wait,
+            Some(last) if alone && last.textures.is_some() => {
+                wake.pictures = Some(wake.pictures.map_or(now, |at| at.min(now)));
+            }
+            _ => wake.at(now),
+        }
+        EventResult::RepaintAt(window_id, now)
+    }
+
     /// RustCord: whether all there is to do now is to show new pictures in
-    /// what is on screen (see [`epi::App::pictures_due`]).
+    /// what is on screen (see [`epi::App::show_pictures`]).
     fn only_pictures(&self, viewport_id: ViewportId, now: Instant) -> bool {
         let due = |wake: &pointer::Wake| wake.pictures.is_some_and(|at| at <= now);
         viewport_id == ViewportId::ROOT
@@ -1094,7 +1146,7 @@ impl<'app> GlowWinitRunning<'app> {
         let (Some(surface), Some(last)) = (surface, on_screen.get_mut(&ViewportId::ROOT)) else {
             return Ok(EventResult::Wait);
         };
-        if !textures.is_empty() {
+        if last.shows_any(&textures) {
             graphics.make_current(surface);
             painter.borrow_mut().paint_again(
                 surface,
@@ -1106,12 +1158,15 @@ impl<'app> GlowWinitRunning<'app> {
             );
             graphics.present(surface)?;
             last.at = Instant::now();
-            if !last.does_without(&textures.free) {
-                last.textures = None;
-            }
             if let Some(pace) = pace.get_mut(&ViewportId::ROOT) {
                 pace.shown(interval);
             }
+        } else if !textures.is_empty() {
+            graphics.make_current(surface);
+            painter.borrow_mut().update_textures(&textures);
+        }
+        if !last.does_without(&textures.free) {
+            last.textures = None;
         }
 
         let wake = wake.entry(ViewportId::ROOT).or_default();
@@ -1153,17 +1208,23 @@ impl<'app> GlowWinitRunning<'app> {
         if !self.on_screen.contains_key(&viewport_id) {
             return None;
         }
-        let pace = self.pace.get(&viewport_id).map(|p| p.next);
-        let pace = pace.filter(|next| now < *next);
+        let pace = self.pace.get(&viewport_id);
+        let next = pace.map(|p| p.next).filter(|next| now < *next);
         let Some(wake) = self.wake.get(&viewport_id) else {
-            return pace;
+            return next;
         };
+        if let Some(pace) = pace.filter(|_| self.only_pictures(viewport_id, now)) {
+            // (A whole frame wanted sooner than that comes sooner.)
+            let whole = wake.app.map(|at| at.max(pace.next));
+            let until = whole.map_or(pace.pictures, |at| at.min(pace.pictures));
+            return Some(until).filter(|until| now < *until);
+        }
         if !self.rests(viewport_id, wake, now) {
-            return pace;
+            return next;
         }
         let until = wake.last + pointer::REST;
         let until = wake.next().map_or(until, |at| at.min(until));
-        Some(pace.map_or(until, |next| next.max(until))).filter(|until| now < *until)
+        Some(next.map_or(until, |next| next.max(until))).filter(|until| now < *until)
     }
 
     /// RustCord: whether a frame now would only be for a move of the pointer

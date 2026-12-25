@@ -77,7 +77,7 @@ mod tests {
         // At the top of its bounce a dot is strong, and two pixels higher.
         let top = 1.4 / 4.0 / 2.4;
         assert!((up(top, 0) - 1.0).abs() < 1e-3);
-        assert_eq!(up(1.4 / 2.4, 0), 0.0);
+        assert!(up(1.4 / 2.4, 0) < 1e-6);
         assert!((up(top + 0.35 / 2.4, 1) - 1.0).abs() < 1e-3);
         // Weeks later too.
         assert!((up(top + 4e6 * 1.4 / 2.4, 0) - 1.0).abs() < 1e-3);

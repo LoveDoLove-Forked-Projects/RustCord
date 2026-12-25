@@ -939,6 +939,7 @@ pub fn now_ms() -> u64 {
 impl RustCord {
     pub fn new(cc: &eframe::CreationContext, demo: bool, backend: Backend, launch: Launch) -> Self {
         crate::diagnostics::trim_after_graphics_setup();
+        voice::set_takes_nv12(crate::live_picture::takes_nv12());
         backend.attach(cc.egui_ctx.clone());
         egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::net_images::NetImages::install(&cc.egui_ctx);
@@ -6210,6 +6211,7 @@ impl RustCord {
         if self.video_player.is_some() && self.video_channel != self.current_channel {
             self.video_player = None;
         }
+        self.play_dev_video();
         if let Some(p) = &mut self.video_player {
             p.pump(ctx, &mut self.audio);
         }
@@ -6367,6 +6369,7 @@ impl eframe::App for RustCord {
     }
 
     fn show_pictures(&mut self, ctx: &egui::Context, time: f64) {
+        self.show_live_pictures(ctx);
         crate::video::show_pictures(ctx, time);
     }
 

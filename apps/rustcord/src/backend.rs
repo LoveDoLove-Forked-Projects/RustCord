@@ -471,15 +471,6 @@ impl Emitter {
         self.ctx.get()
     }
 
-    /// Asks the window for a frame (for callbacks off the async threads).
-    pub fn waker(&self) -> impl Fn() + Clone + Send + Sync + 'static {
-        let ctx = self.ctx.clone();
-        move || {
-            if let Some(ctx) = ctx.get() {
-                ctx.request_repaint();
-            }
-        }
-    }
 
     /// This emitter for one session's events.
     pub fn for_session(&self, session: u64) -> Self {
@@ -1499,7 +1490,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 // Other people's cameras: the app reads their pictures from here.
                 let feeds = handle.camera_feeds();
-                feeds.set_wake(em.waker());
+                feeds.set_wake(eframe::new_picture);
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
                 call_gen = gen;
@@ -1747,7 +1738,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         Ok(None)
                     }
                     Some(device) => {
-                        let wake = em.waker();
                         // Opening a camera takes up to a second: off the async threads. A camera
                         // another preview just let go of can need a moment, hence the retries.
                         let opened = tokio::task::spawn_blocking(move || {
@@ -1761,8 +1751,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                                 if attempt > 0 {
                                     std::thread::sleep(std::time::Duration::from_millis(400));
                                 }
-                                let wake = wake.clone();
-                                match voice::Camera::open(&device, wake) {
+                                match voice::Camera::open(&device, eframe::new_picture) {
                                     Ok(camera) => return Ok(camera),
                                     Err(e) => last = e,
                                 }
@@ -2049,20 +2038,20 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::GoLiveConnect { gen, cfg, source, quality, audio } => {
-                let (em2, wake) = (em.clone(), em.waker());
+                let em2 = em.clone();
                 match &call {
                     Some(c) => {
-                        let h = c.start_stream(cfg, source, quality, audio, tokio::runtime::Handle::current(), wake, move |e| em2.emit(Event::Stream(gen, e)));
+                        let h = c.start_stream(cfg, source, quality, audio, tokio::runtime::Handle::current(), eframe::new_picture, move |e| em2.emit(Event::Stream(gen, e)));
                         em.emit(Event::StreamHandle(gen, Some(std::sync::Arc::new(h)), None));
                     }
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),
                 }
             }
             Command::WatchConnect { gen, cfg } => {
-                let (em2, wake) = (em.clone(), em.waker());
+                let em2 = em.clone();
                 match &call {
                     Some(c) => {
-                        let h = c.watch_stream(cfg, tokio::runtime::Handle::current(), wake, move |e| em2.emit(Event::Stream(gen, e)));
+                        let h = c.watch_stream(cfg, tokio::runtime::Handle::current(), eframe::new_picture, move |e| em2.emit(Event::Stream(gen, e)));
                         em.emit(Event::StreamHandle(gen, None, Some(std::sync::Arc::new(h))));
                     }
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),

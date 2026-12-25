@@ -34,6 +34,23 @@ pub static OPENGL: AtomicBool = AtomicBool::new(false);
 
 static NAME: OnceLock<String> = OnceLock::new();
 
+/// Direct3D's device, since [`prepare`].
+#[cfg(target_os = "windows")]
+static COMING: std::sync::Mutex<Option<egui_d3d11::Coming>> = std::sync::Mutex::new(None);
+
+/// RustCord: has the graphics card set up on a thread of its own while the
+/// app and its window are, which takes the driver most of the time until the
+/// window shows. For the app to call once it knows that there will be a
+/// window; without it, all of that comes one after the other.
+pub fn prepare() {
+    #[cfg(target_os = "windows")]
+    if !OPENGL.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(mut coming) = COMING.lock() {
+            *coming = egui_d3d11::Coming::start().ok();
+        }
+    }
+}
+
 /// RustCord: what draws the windows, for the log: the graphics card, and
 /// OpenGL's or Direct3D's version. Empty until the main window is made.
 pub fn graphics() -> &'static str {
@@ -80,13 +97,17 @@ impl Graphics {
     ) -> Result<(Self, Option<Window>)> {
         #[cfg(target_os = "windows")]
         if !OPENGL.load(std::sync::atomic::Ordering::Relaxed) {
-            // (On an error OpenGL is next, see `create_windowed_context`.)
-            let device = egui_d3d11::Device::new()?;
+            let coming = COMING.lock().ok().and_then(|mut coming| coming.take());
             let window = event_loop.create_window(egui_winit::create_winit_window_attributes(
                 egui_ctx,
                 event_loop,
                 viewport_builder.clone(),
             ))?;
+            // (On an error OpenGL is next, see `create_windowed_context`.)
+            let device = match coming {
+                Some(coming) => coming.get()?,
+                None => egui_d3d11::Device::new()?,
+            };
             return Ok((Self::D3d11(device), Some(window)));
         }
         let (gl, window) =
@@ -572,6 +593,14 @@ impl Painter {
         #[cfg(target_os = "windows")]
         if let Self::D3d11(painter) = self {
             painter.flush();
+        }
+    }
+
+    /// Nothing will be drawn for a while: memory that is only for speed goes.
+    pub fn rest(&self) {
+        #[cfg(target_os = "windows")]
+        if let Self::D3d11(painter) = self {
+            painter.rest();
         }
     }
 

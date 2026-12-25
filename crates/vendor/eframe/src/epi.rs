@@ -233,8 +233,9 @@ pub trait App {
         None
     }
 
-    /// RustCord: `time` has come (see [`Self::pictures_due`]): changes the
-    /// pictures in their textures.
+    /// RustCord: `time` has come (see [`Self::pictures_due`]), or there is a
+    /// new picture (see `eframe::new_picture`): changes the pictures in their
+    /// textures. If one needs more than that, ask for a repaint.
     fn show_pictures(&mut self, _ctx: &egui::Context, _time: f64) {}
 }
 

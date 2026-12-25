@@ -184,12 +184,12 @@ pub use native::DISPLAY_HZ;
 /// RustCord: see `native::graphics`.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "glow")]
-pub use native::{graphics, OPENGL};
+pub use native::{graphics, prepare, OPENGL};
 
 /// RustCord: see `native::pointer`.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu"))]
-pub use native::pointer_over;
+pub use native::{new_picture, pointer_over};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod icon_data;

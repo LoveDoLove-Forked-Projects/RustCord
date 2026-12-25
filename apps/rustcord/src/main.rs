@@ -42,6 +42,7 @@ mod emoji;
 mod emoji_data;
 mod features;
 mod games;
+mod live_picture;
 mod login_view;
 mod captcha_view;
 #[cfg(feature = "memprof")]
@@ -97,7 +98,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static GLOBAL: memprof::Prof = memprof::Prof;
 
 /// Window / taskbar icon: the blurple "R" (the .exe gets it from rustcord.rc).
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn app_icon() -> egui::IconData {
     match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
         Ok(img) => {
@@ -108,9 +109,11 @@ fn app_icon() -> egui::IconData {
     }
 }
 
-// Keep the bundle's RustCord.icns in the Dock. An empty icon tells eframe
-// to leave it alone, while omitting the icon installs eframe's default.
-#[cfg(target_os = "macos")]
+// Keep the bundle's RustCord.icns in the Dock; on Windows `set_window_icons`
+// has the right sizes ready-made, where eframe takes 60 ms of every start to
+// scale one down. An empty icon tells eframe to leave it alone, while omitting
+// the icon installs eframe's default.
+#[cfg(any(windows, target_os = "macos"))]
 fn app_icon() -> egui::IconData {
     egui::IconData::default()
 }
@@ -157,8 +160,12 @@ fn main() -> eframe::Result<()> {
     diagnostics::idle::start();
     i18n::init();
     let demo = std::env::args().any(|a| a == "--demo");
-    // The network thread and the saved login's session start now, while the
-    // window, its GPU context and the fonts are being set up.
+    if std::env::args().any(|a| a == app::OPENGL) {
+        eframe::OPENGL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    // The graphics card, the network thread and the saved login's session
+    // start now, while the window and the fonts are being set up.
+    eframe::prepare();
     let backend = backend::Backend::spawn(demo);
     let launch = app::Launch::begin(&backend, demo);
 
@@ -187,9 +194,6 @@ fn main() -> eframe::Result<()> {
         viewport.with_transparent(clear)
     };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    if std::env::args().any(|a| a == app::OPENGL) {
-        eframe::OPENGL.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames as on a 200 Hz
     // screen, whatever screen the (test) window is on.
     if let Some(hz) = diagnostics::dev_var("RUSTCORD_DEV_DISPLAY_HZ").ok().and_then(|v| v.parse().ok()) {

@@ -21,7 +21,7 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 [![Downloads](https://img.shields.io/github/downloads/VRonGitHub/RustCord/total?color=3ba55c)](https://github.com/VRonGitHub/RustCord/releases)
 [![Stars](https://img.shields.io/github/stars/VRonGitHub/RustCord?style=flat&logo=github&color=f0b232)](https://github.com/VRonGitHub/RustCord/stargazers)
 ![Rust](https://img.shields.io/badge/rust-1.98%2B-e67e22?logo=rust)
-![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-eb459e)
+![UI](https://img.shields.io/badge/ui-egui%20%2F%20Direct3D%20%26%20OpenGL-eb459e)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
 
@@ -895,6 +895,7 @@ rustcord-uninstall.exe /S [--delete-data]
 | `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
+| `crates/egui-d3d11` | Draws the windows with Direct3D 11 on Windows (Linux and macOS draw them with OpenGL) |
 | `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with a fix for virtual microphones |
 | `server` | The optional registry behind the RustCord badge (a Cloudflare Worker) |
 
@@ -936,6 +937,19 @@ now. On macOS the camera can be tried as an experiment (Settings → Experimenta
 Some older graphics drivers (often Intel HD Graphics on Windows) draw a window without Windows'
 frame in the wrong place. RustCord checks for this when it starts and switches to Windows' own
 title bar by itself; you can also switch it in Settings → System → Use Windows' Title Bar.
+
+</details>
+
+<details>
+<summary><b>The window stays empty or looks wrong on Windows</b></summary>
+
+RustCord draws its windows with Direct3D 11 there, and with OpenGL where that isn't to be had. If
+your graphics driver gets it wrong, start RustCord with OpenGL and
+[tell which graphics card you have](https://github.com/VRonGitHub/RustCord/issues):
+
+```sh
+rustcord.exe --opengl
+```
 
 </details>
 

@@ -7,7 +7,7 @@ members = ["crates/discord", "crates/egui-d3d11", "crates/nowplaying", "crates/n
 default-members = ["crates/discord", "crates/egui-d3d11", "crates/nowplaying", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.4.58"
+version = "0.4.59"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
@@ -36,8 +36,8 @@ eframe = { path = "crates/vendor/eframe" }
 # egui_glow 0.29.1 with text shaded like Chrome's (see crates/vendor/egui_glow/src/painter.rs).
 egui_glow = { path = "crates/vendor/egui_glow" }
 # egui-winit 0.29.1 that keeps text typed with AltGr as Ctrl + Alt on Windows,
-# off Windows reports a paste with no text on the clipboard (a picture) as an
-# empty paste (see on_keyboard_input in crates/vendor/egui-winit/src/lib.rs),
+# reports with an empty paste that files or a picture may be on the clipboard
+# (see paste_events in crates/vendor/egui-winit/src/lib.rs),
 # processes Linux IME Preedit/Commit events for Wayland dead keys without
 # keeping IME enabled across normal key presses, on Windows and macOS takes
 # out unconfirmed IME text that was deleted (see WindowEvent::Ime there),

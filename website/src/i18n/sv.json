@@ -28,7 +28,7 @@
     "alsoFor": "Finns även för {systems}",
     "shotAlt": "RustCord i Discords tema Mörkt: en servers chatt, med kanallistan till vänster och medlemslistan till höger",
     "lightTitle": "En process, inte en webbläsare.",
-    "lightLede": "Den officiella appen och Electron-baserade klienter kör en hel Chromium-webbläsare i flera processer. RustCord är ett enda nativt program som ritas med OpenGL.",
+    "lightLede": "Den officiella appen och Electron-baserade klienter kör en hel Chromium-webbläsare i flera processer. RustCord är ett enda nativt program som ritas med Direct3D i Windows och med OpenGL i Linux och macOS.",
     "statProcesses": "Processer",
     "statProcessesNote": "plus WebView2, bara medan du loggar in",
     "statRam": "RAM, inaktiv i bakgrunden",

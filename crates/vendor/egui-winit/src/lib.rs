@@ -718,7 +718,7 @@ impl State {
             state,
 
             location: _, // e.g. is it on the numpad?
-            repeat: _,   // egui will figure this out for us
+            repeat,      // RustCord: for pastes (else egui will figure this out for us)
             ..
         } = event;
 
@@ -755,13 +755,8 @@ impl State {
                     return;
                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
                     let contents = self.clipboard.get().map(|c| c.replace("\r\n", "\n")).unwrap_or_default();
-                    // RustCord: off Windows, a paste with no text on the clipboard
-                    // (a picture, files) is still reported, as an empty paste, so
-                    // the app can read the clipboard itself; text boxes ignore an
-                    // empty paste. Windows watches the keys instead.
-                    if !contents.is_empty() || !cfg!(windows) {
-                        self.egui_input.events.push(egui::Event::Paste(contents));
-                    }
+                    let pasted = paste_events(contents, self.egui_input.modifiers, *repeat);
+                    self.egui_input.events.extend(pasted);
                     return;
                 }
             }
@@ -1051,6 +1046,25 @@ fn is_paste_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
     keycode == egui::Key::Paste
         || (modifiers.command && keycode == egui::Key::V)
         || (cfg!(target_os = "windows") && modifiers.shift && keycode == egui::Key::Insert)
+}
+
+/// RustCord: what a paste key going down reports: the clipboard's text, if it
+/// has any, and before that an empty paste, which text boxes ignore and which
+/// tells the app to look for files or a picture on the clipboard itself. No empty
+/// one for Ctrl + Shift + V (that asks for the text alone), with Alt, or while the
+/// key is held (a picture is pasted once).
+///
+/// Said here, as the key goes down: Windows' clipboard history (Win + V) presses
+/// Ctrl + V and lets go of it again before the app draws a frame.
+fn paste_events(
+    text: String,
+    modifiers: egui::Modifiers,
+    repeat: bool,
+) -> impl Iterator<Item = egui::Event> {
+    let text_only = modifiers.alt || (modifiers.command && modifiers.shift) || repeat;
+    let everything = (!text_only).then(String::new);
+    let text = Some(text).filter(|text| !text.is_empty());
+    everything.into_iter().chain(text).map(egui::Event::Paste)
 }
 
 fn translate_mouse_button(button: winit::event::MouseButton) -> Option<egui::PointerButton> {
@@ -2445,6 +2459,25 @@ mod tests {
         field.run(vec![all]);
         assert_eq!(field.frame(&[emptied()]), [Event::Ime(ImeEvent::Disabled)]);
         assert_eq!(field.text, "abc");
+    }
+
+    #[test]
+    fn a_paste_key_says_whether_a_picture_may_come() {
+        let events = |text: &str, modifiers, repeat| {
+            paste_events(text.into(), modifiers, repeat).collect::<Vec<_>>()
+        };
+        let paste = |text: &str| Event::Paste(text.into());
+        let (ctrl, shift, alt) =
+            (egui::Modifiers::COMMAND, egui::Modifiers::SHIFT, egui::Modifiers::ALT);
+        assert_eq!(events("", ctrl, false), [paste("")]);
+        assert_eq!(events("abc", ctrl, false), [paste(""), paste("abc")]);
+        // Shift + Insert.
+        assert_eq!(events("", shift, false), [paste("")]);
+        // The text alone: Ctrl + Shift + V, Ctrl + Alt + V, and a key held down.
+        for (modifiers, repeat) in [(ctrl | shift, false), (ctrl | alt, false), (ctrl, true)] {
+            assert_eq!(events("", modifiers, repeat), []);
+            assert_eq!(events("abc", modifiers, repeat), [paste("abc")]);
+        }
     }
 
     #[test]

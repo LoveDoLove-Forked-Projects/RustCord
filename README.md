@@ -303,6 +303,17 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | Account on screen after start | **~0.35 s** |
 | Installer download | **~60 MB** (the programs are stored uncompressed, so antivirus programs see what they are) |
 
+What 0.4.59 changed, measured in demo mode with 130 servers and messages arriving all the time
+(Windows 11, i5-8400, GTX 1060; CPU in percent of one core, memory as reserved):
+
+| | 0.4.58 | 0.4.59 |
+| --- | --: | --: |
+| Looking at a busy chat | 10.0 %, 223 MB | **2.5 %, 177 MB** |
+| Scrolling the chat | 20.9 % | **12.2 %** |
+| GIFs playing | 8.9 % | **2.7 %** |
+| Watching a 1080p stream at 60 fps | 60 %, 264 MB | **7.5 %, 182 MB** |
+| Playing a 1080p video at 60 fps | 184 %, 359 MB | **18.5 %, 340 MB** |
+
 The official app and Electron-based clients run a full Chromium browser with several processes.
 Compare them yourself in Task Manager, or open RustCord's **Settings → Process Viewer**, which
 shows what RustCord uses, live.

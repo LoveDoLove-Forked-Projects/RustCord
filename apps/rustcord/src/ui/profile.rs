@@ -2431,11 +2431,24 @@ impl RustCord {
         }
     }
 
+    /// What a popout wears: its effect over the card and its frame around it,
+    /// with `behind` the place kept for the frame's part under the card.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_worn(&self, ui: &mut Ui, behind: egui::layers::ShapeIdx, rect: Rect, inset: f32, (effect, frame): (Option<Id>, Option<Id>), opened: u64, kind: CardKind) {
+        // (Inside a profile theme's border, like Discord's.)
+        if let Some(sku) = effect {
+            let hovered = eframe::pointer_over(ui, rect);
+            self.paint_profile_effect(ui, rect.shrink(inset), sku, opened, kind as u8, hovered);
+        }
+        let around = self.profile_frame_shapes(ui.ctx(), rect, frame, 480.0);
+        ui.painter().set(behind, egui::Shape::Vec(around.back));
+        ui.painter().extend(around.front);
+    }
+
     pub fn profile_ui(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.profile else { return };
         let (user, guild, pos, opened) = (p.user.clone(), p.guild, p.pos, p.opened_frame);
-        let effect = self.want_profile_effect(user.id, guild);
-        let worn_frame = self.want_profile_frame(user.id, guild);
+        let worn = (self.want_profile_effect(user.id, guild), self.want_profile_frame(user.id, guild));
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
@@ -2463,14 +2476,7 @@ impl RustCord {
                 });
                 let rect = frame.response.rect;
                 ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(rect, user.id, guild), rect));
-                // (Inside a profile theme's frame, like Discord's.)
-                if let Some(sku) = effect {
-                    let hovered = eframe::pointer_over(ui, rect);
-                    self.paint_profile_effect(ui, rect.shrink(inset), sku, opened, CardKind::Popout as u8, hovered);
-                }
-                let around = self.profile_frame_shapes(ctx, rect, worn_frame, 480.0);
-                ui.painter().set(behind, egui::Shape::Vec(around.back));
-                ui.painter().extend(around.front);
+                self.paint_worn(ui, behind, rect, inset, worn, opened, CardKind::Popout);
             });
         if out.edit_status {
             self.profile = None;
@@ -2977,8 +2983,12 @@ impl RustCord {
     // ---- account menu (your own card + status) ------------------------------
 
     pub fn account_menu_ui(&mut self, ctx: &egui::Context) {
-        let Some(menu) = &self.account_menu else { return };
+        if self.account_menu.is_none() {
+            return;
+        }
         let Some(me) = self.store.me.clone() else { return };
+        let worn = (self.want_profile_effect(me.id, None), self.want_profile_frame(me.id, None));
+        let Some(menu) = &self.account_menu else { return };
         let t = self.theme.clone();
         let (anchor, opened, mut status_open, mut switch_open) = (menu.pos, menu.opened_frame, menu.status_open, menu.switch_open);
         let bg = self.popout_background(me.id, None);
@@ -3049,6 +3059,7 @@ impl RustCord {
             .show(ctx, |ui| {
                 // (Discord's opens above its anchor: it comes down into place.)
                 motion::tag(ui, Motion::Slide(vec2(0.0, -10.0)), 0);
+                let behind = ui.painter().add(egui::Shape::Noop);
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(me.id, None);
                 // Like Discord's: its foot stays just above your panel, it is
@@ -3148,6 +3159,7 @@ impl RustCord {
                 });
                 let rect = frame.response.rect;
                 ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(rect, me.id, None), rect));
+                self.paint_worn(ui, behind, rect, inset, worn, opened, CardKind::Account);
             });
 
         // Flyouts to the right of their row, like Discord's.

@@ -28,7 +28,7 @@
     "alsoFor": "Także dla {systems}",
     "shotAlt": "RustCord w motywie Discorda Ciemny: czat serwera z listą kanałów po lewej i listą członków po prawej",
     "lightTitle": "Jeden proces, a nie przeglądarka.",
-    "lightLede": "Oficjalna aplikacja i klienty oparte na Electronie uruchamiają pełną przeglądarkę Chromium w kilku procesach. RustCord to jeden natywny program, rysowany za pomocą OpenGL.",
+    "lightLede": "Oficjalna aplikacja i klienty oparte na Electronie uruchamiają pełną przeglądarkę Chromium w kilku procesach. RustCord to jeden natywny program, rysowany za pomocą Direct3D w systemie Windows oraz OpenGL w systemach Linux i macOS.",
     "statProcesses": "Procesy",
     "statProcessesNote": "plus WebView2, tylko podczas logowania",
     "statRam": "RAM, bezczynnie w tle",

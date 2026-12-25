@@ -148,8 +148,6 @@ pub struct ComposeTools {
     /// The misspelled word that menu was opened on: its byte range in the
     /// draft and the word (suggestions go at the top of the menu).
     pub text_menu_word: Option<(std::ops::Range<usize>, String)>,
-    /// Ctrl+V went down this frame (see `crate::clipboard`).
-    pub paste_key: bool,
     /// The composer whose input method is composing a word (preedit text
     /// showing): its Enter confirms the word instead of sending (#383).
     pub ime_channel: Option<Id>,

@@ -1174,9 +1174,8 @@ impl RustCord {
         let pasting = can_post
             && !posting
             && ui.memory(|m| m.has_focus(title_id) || m.has_focus(message_id))
-            && ui.input(|i| !(i.modifiers.command && i.modifiers.shift) && (self.compose.paste_key || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+            && ui.input(crate::clipboard::pasted);
         if pasting {
-            self.compose.paste_key = false;
             if let Some(clip) = crate::clipboard::read_attachments() {
                 ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
                 self.add_clip(ch, clip);

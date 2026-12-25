@@ -102,6 +102,38 @@ fn user(id: u64) -> Value {
     })
 }
 
+/// The shop's products your demo profile wears, as Discord describes them.
+const EFFECT: &str = "1516560602187825362";
+const FRAME: &str = "1574570037417611376";
+
+fn shop_product(sku: &str) -> Option<Value> {
+    let picture = |hash: &str| format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{hash}");
+    let layer = |id: &str, kind: &str, anchor: &str, order: &str| json!({ "id": id, "type": kind, "anchor": anchor, "order": order, "responsive": kind == "rail" });
+    let item = match sku {
+        EFFECT => json!({
+            "type": 1, "sku_id": EFFECT, "animationType": 2,
+            "reducedMotionSrc": picture("6ed5df054c6dd16df5f7f5fc5a9f746599cf4ba730ba65fd3af75dfe6db77bcd"),
+            "effects": [
+                { "src": picture("84168a5adc7db3805121683b85f398b21ebfd9e0396bc9a2bbf70591acb482fb"), "start": 0, "duration": 4904, "loop": false, "loopDelay": 0, "zIndex": 110 },
+                { "src": picture("be67d92063f863236b59b19e84ab4a82c43d9cf99b1640636c69cfecad3dbcb2"), "start": 7906, "duration": 4906, "loop": true, "loopDelay": 3000, "zIndex": 100 },
+            ],
+        }),
+        FRAME => json!({
+            "type": 3, "sku_id": FRAME, "inner_width": 1200, "overflow_top": 298, "overflow_bottom": 211, "overflow_horizontal": 56,
+            "layers": [
+                layer("1574571364709572720", "rail", "center", "front"),
+                layer("1574571369033633972", "staple", "top", "front"),
+                layer("1574571372540207164", "staple", "bottom", "front"),
+                layer("1574571375853707314", "rail", "center", "back"),
+                layer("1574571378760359998", "staple", "top", "back"),
+                layer("1574571383050997832", "staple", "bottom", "back"),
+            ],
+        }),
+        _ => return None,
+    };
+    Some(json!({ "sku_id": sku, "items": [item] }))
+}
+
 fn profile(user_id: u64, guild: Option<u64>) -> Value {
     let (bio, pronouns, accent) = match user_id {
         ME => ("Trying out **RustCord** 🦀", "they/them", 0x5865F2),
@@ -114,7 +146,12 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
     let roles = guild.map(|g| member_roles(user_id, g)).unwrap_or_default();
     json!({
         "user": user(user_id),
-        "user_profile": { "bio": bio, "pronouns": pronouns, "accent_color": accent },
+        "user_profile": {
+            "bio": bio, "pronouns": pronouns, "accent_color": accent,
+            // You wear an effect and a frame from Discord's shop.
+            "profile_effect": (user_id == ME).then(|| json!({ "id": EFFECT, "sku_id": EFFECT })),
+            "collectibles": (user_id == ME).then(|| json!([{ "sku_id": EFFECT, "type": 1 }, { "sku_id": FRAME, "type": 3 }])),
+        },
         "guild_member": guild.map(|_| json!({ "roles": roles, "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) })),
         "badges": [],
         "mutual_guilds": [{ "id": G_RUST.to_string() }, { "id": G_VEN.to_string() }],
@@ -1813,6 +1850,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 // two for messages and one for people.
                 let index = if path.starts_with("/guilds/") { demo_command_index() } else { json!({ "applications": [], "application_commands": [] }) };
                 em.emit(Event::Api { tag, result: Ok(index) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with("/collectibles-products/") => {
+                let sku = path.trim_start_matches("/collectibles-products/").split('?').next().unwrap_or_default();
+                em.emit(Event::Api { tag, result: shop_product(sku).ok_or_else(|| "Not in the demo's shop.".into()) });
             }
             Command::Api { tag, path, .. } if path == "/users/@me/connections" => {
                 em.emit(Event::Api {

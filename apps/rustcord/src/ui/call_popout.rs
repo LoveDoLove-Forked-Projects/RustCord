@@ -81,7 +81,6 @@ impl Popups {
         swap(&mut a.mention_rows, &mut b.mention_rows);
         swap(&mut a.mention_sel, &mut b.mention_sel);
         swap(&mut a.focus_composer, &mut b.focus_composer);
-        swap(&mut a.paste_key, &mut b.paste_key);
         swap(&mut a.ime_channel, &mut b.ime_channel);
         swap(&mut a.blurred, &mut b.blurred);
         swap(&mut a.mention_dismissed, &mut b.mention_dismissed);
@@ -154,7 +153,7 @@ impl RustCord {
         }
     }
 
-    pub(crate) fn call_popout_ui(&mut self, ctx: &Context, paste: bool) {
+    pub(crate) fn call_popout_ui(&mut self, ctx: &Context) {
         let Some(mut window) = self.call_popout.take() else { return };
         let channel = window.channel;
         let active = self.screen == Screen::Main && self.voice.as_ref().is_some_and(|v| v.channel == channel && v.guild.is_some());
@@ -177,7 +176,6 @@ impl RustCord {
                 let animating = super::animating();
                 super::set_animating(ctx.input(|i| i.focused));
                 window.popups.swap(self);
-                self.compose.paste_key = paste && ctx.input(|i| i.focused);
                 self.compose.composer_rect = None;
                 if !self.camera.fullscreen && !self.watching.iter().any(|w| w.fullscreen) {
                     egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| self.call_view_ui(ui, channel));

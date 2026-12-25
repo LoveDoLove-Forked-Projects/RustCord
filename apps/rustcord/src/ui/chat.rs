@@ -6721,6 +6721,12 @@ impl RustCord {
 
     // ---- composer -------------------------------------------------------
 
+    /// Whether typing or pasting now goes back into the message box of `ch`:
+    /// it was clicked away from, and nothing else has the keyboard.
+    fn back_in_composer(&self, ui: &Ui, ch: Id) -> bool {
+        self.compose.blurred == Some(ch) && self.editing.is_none() && self.compose.upload_edit.is_none() && ui.memory(|m| m.focused().is_none())
+    }
+
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
         let t = self.theme.clone();
         super::ui_theme::keep_as_is(ui);
@@ -6874,14 +6880,15 @@ impl RustCord {
         // Ctrl+V with files or a picture on the clipboard: they become uploads,
         // like Discord (and any text that came with them isn't pasted too).
         // egui-winit already supplies the plain text, including for Ctrl+Shift+V.
-        let pasting = focused && ui.input(|i| {
-            !(i.modifiers.command && i.modifiers.shift)
-                && (self.compose.paste_key || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
-        });
-        if pasting {
-            self.compose.paste_key = false;
+        // (Clicked away from the box, with nothing else focused: as below.)
+        let back_in = !recording && !commanding && self.back_in_composer(ui, ch);
+        if (focused || back_in) && ui.input(crate::clipboard::pasted) {
             if let Some(clip) = crate::clipboard::read_attachments() {
                 ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                if back_in {
+                    self.compose.blurred = None;
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
                 self.add_clip(ch, clip);
             }
         }
@@ -7014,12 +7021,7 @@ impl RustCord {
                     // Typing or pasting with nothing else focused goes back into
                     // the message box (even after clicking in the chat), as in
                     // Discord; focused before the box reads this frame's input.
-                    if self.compose.blurred == Some(ch)
-                        && self.editing.is_none()
-                        && self.compose.upload_edit.is_none()
-                        && ui.memory(|m| m.focused().is_none())
-                        && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))))
-                    {
+                    if self.back_in_composer(ui, ch) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_)))) {
                         self.compose.blurred = None;
                         ui.memory_mut(|m| m.request_focus(id));
                     }

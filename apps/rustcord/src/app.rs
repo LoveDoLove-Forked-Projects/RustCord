@@ -6529,9 +6529,6 @@ impl eframe::App for RustCord {
         }
         self.save_folds_when_due(ctx);
         self.save_onboarding_when_due(ctx);
-        // Watched every frame (edges only count once), used by the message box.
-        let paste = crate::clipboard::paste_pressed();
-        self.compose.paste_key = paste && ctx.input(|i| i.focused);
         self.track_missed(ctx);
         self.update_badge();
         self.update_tray();
@@ -6642,7 +6639,7 @@ impl eframe::App for RustCord {
             }
         }
         // (A call's own window stays as it is in Game Mode.)
-        self.call_popout_ui(ctx, paste);
+        self.call_popout_ui(ctx);
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no
         // call or stream), a slow heartbeat is enough: everything else

@@ -964,6 +964,12 @@ impl RustCord {
         crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
         crate::features::own_zoom_keys(&cc.egui_ctx);
         crate::features::apply_prefs(&prefs);
+        if !prefs.app_icon.is_default() {
+            crate::tray::set_app_icon(0, prefs.app_icon.spec());
+            if !demo {
+                crate::desktop_icon::apply(prefs.app_icon.spec());
+            }
+        }
         // Kept from the last run, like Discord's MediaEngineStore.
         let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);
         let Launch { accounts, session } = launch;
@@ -5276,6 +5282,19 @@ impl RustCord {
         crate::style::use_theme_fonts(&self.ctx, &fonts);
     }
 
+    /// Shows the app icon just picked: on the window, in the tray and in the
+    /// Dock, and where the desktop shows RustCord by itself (a shortcut, the
+    /// app menu).
+    pub(crate) fn apply_app_icon(&self) {
+        let icon = self.prefs.app_icon.spec();
+        crate::tray::set_app_icon(self.hwnd, icon);
+        if !self.demo {
+            crate::desktop_icon::apply(icon);
+        }
+        #[cfg(target_os = "linux")]
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(self.prefs.app_icon.icon_data()))));
+    }
+
     /// The RGB colour choice's accent where the wheel is now, as
     /// Accessibility → Saturation shows it (None: RGB isn't picked).
     fn rgb_accent(&self) -> Option<egui::Color32> {
@@ -6405,7 +6424,7 @@ impl eframe::App for RustCord {
                     #[cfg(windows)]
                     crate::window_resize::enable(self.hwnd, !self.native_frame);
                     crate::tray::round_corners(w.hwnd.get());
-                    crate::tray::set_window_icons(w.hwnd.get());
+                    crate::tray::set_app_icon(w.hwnd.get(), self.prefs.app_icon.spec());
                     // Where it was last closed. Still hidden: eframe shows
                     // the window once this first frame is drawn. (Started
                     // minimized, it isn't maximized now: showing it so would

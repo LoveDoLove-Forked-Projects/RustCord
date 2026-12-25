@@ -2120,7 +2120,7 @@ mod accesskit_focus_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_emptied_ime_draft, desktop_ime_event, linux_ime_event, ImeDraft};
+    use super::{clear_emptied_ime_draft, desktop_ime_event, linux_ime_event, paste_events, ImeDraft};
     use egui::{Event, ImeEvent};
     use winit::event::Ime;
 

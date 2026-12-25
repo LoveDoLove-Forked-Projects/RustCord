@@ -828,6 +828,8 @@ pub struct LocalPrefs {
     /// The whole-UI theme (Settings → Appearance → UI Themes): Classic is
     /// Discord's own look.
     pub ui_theme: crate::ui::ui_theme::UiTheme,
+    /// The app icon picked in Settings → Appearance → App Icon.
+    pub app_icon: crate::ui::app_icon::AppIcon,
     /// How see-through the see-through window's panels are, 0 (solid) to 100 %.
     pub glass_transparency: f32,
     /// An Acrylic see-through window stays see-through while another window
@@ -1048,6 +1050,7 @@ impl Default for LocalPrefs {
             theme_follow_device: false,
             theme_dark: String::new(),
             ui_theme: Default::default(),
+            app_icon: Default::default(),
             glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
             glass_unfocused: false,
             see_through_material: Default::default(),
@@ -1154,6 +1157,20 @@ pub fn window_transparency_on(dir: Option<&Path>) -> bool {
     dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok())
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .is_some_and(|v| v["window_transparency"].as_f64().is_some_and(|p| p > 0.0))
+}
+
+/// The saved App Icon, read before the window is made.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn saved_app_icon(dir: Option<&Path>) -> crate::ui::app_icon::AppIcon {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Saved {
+        app_icon: crate::ui::app_icon::AppIcon,
+    }
+    dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok())
+        .and_then(|s| serde_json::from_str::<Saved>(&s).ok())
+        .map(|s| s.app_icon)
+        .unwrap_or_default()
 }
 
 pub fn save_prefs(dir: Option<&Path>, prefs: &LocalPrefs) {

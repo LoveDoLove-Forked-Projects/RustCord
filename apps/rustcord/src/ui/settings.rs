@@ -2697,7 +2697,12 @@ impl RustCord {
         }
 
         section(ui, t, 2, "App Icon");
-        note(ui, t, "RustCord has one app icon.");
+        note(ui, t, "Choose which icon RustCord uses.");
+        if let Some(icon) = super::app_icon::picker(ui, t, &self.prefs.app_icon) {
+            self.prefs.app_icon = icon;
+            self.save_prefs();
+            self.apply_app_icon();
+        }
 
         section(ui, t, 3, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");

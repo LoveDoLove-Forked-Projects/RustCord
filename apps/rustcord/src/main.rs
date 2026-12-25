@@ -38,6 +38,7 @@ mod compress;
 mod dates;
 mod decompress;
 mod demo;
+mod desktop_icon;
 mod diagnostics;
 mod discord_fonts;
 mod emoji;
@@ -99,19 +100,13 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL: memprof::Prof = memprof::Prof;
 
-/// Window / taskbar icon: the blurple "R" (the .exe gets it from rustcord.rc).
+/// Window / taskbar icon: the one picked in Settings (the .exe gets the blurple "R" from rustcord.rc).
 #[cfg(not(any(windows, target_os = "macos")))]
 fn app_icon() -> egui::IconData {
-    match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
-        Ok(img) => {
-            let rgba = img.to_rgba8();
-            egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
-        }
-        Err(_) => egui::IconData::default(),
-    }
+    features::saved_app_icon(paths::config_dir().as_deref()).icon_data()
 }
 
-// Keep the bundle's RustCord.icns in the Dock; on Windows `set_window_icons`
+// Keep the bundle's RustCord.icns in the Dock; on Windows `set_app_icon`
 // has the right sizes ready-made, where eframe takes 60 ms of every start to
 // scale one down. An empty icon tells eframe to leave it alone, while omitting
 // the icon installs eframe's default.

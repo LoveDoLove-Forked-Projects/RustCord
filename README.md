@@ -21,7 +21,7 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 [![Downloads](https://img.shields.io/github/downloads/VRonGitHub/RustCord/total?color=3ba55c)](https://github.com/VRonGitHub/RustCord/releases)
 [![Stars](https://img.shields.io/github/stars/VRonGitHub/RustCord?style=flat&logo=github&color=f0b232)](https://github.com/VRonGitHub/RustCord/stargazers)
 ![Rust](https://img.shields.io/badge/rust-1.98%2B-e67e22?logo=rust)
-![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-eb459e)
+![UI](https://img.shields.io/badge/ui-egui%20%2F%20Direct3D%20%26%20OpenGL-eb459e)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
 
@@ -303,6 +303,17 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | Account on screen after start | **~0.35 s** |
 | Installer download | **~60 MB** (the programs are stored uncompressed, so antivirus programs see what they are) |
 
+What 0.4.59 changed, measured in demo mode with 130 servers and messages arriving all the time
+(Windows 11, i5-8400, GTX 1060; CPU in percent of one core, memory as reserved):
+
+| | 0.4.58 | 0.4.59 |
+| --- | --: | --: |
+| Looking at a busy chat | 10.0 %, 223 MB | **2.5 %, 177 MB** |
+| Scrolling the chat | 20.9 % | **12.2 %** |
+| GIFs playing | 8.9 % | **2.7 %** |
+| Watching a 1080p stream at 60 fps | 60 %, 264 MB | **7.5 %, 182 MB** |
+| Playing a 1080p video at 60 fps | 184 %, 359 MB | **18.5 %, 340 MB** |
+
 The official app and Electron-based clients run a full Chromium browser with several processes.
 Compare them yourself in Task Manager, or open RustCord's **Settings → Process Viewer**, which
 shows what RustCord uses, live.
@@ -576,6 +587,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - UI Themes (Settings → Appearance): Classic, Discord's look; macOS, with a see-through window
   (Windows 11), a Dock-like server list and rounder controls; or Horizontal, with the server list
   along the top, so the channels and chat get the full width
+- App Icon (Settings → Appearance): five icons for the window, the tray, the taskbar or Dock, and
+  RustCord's shortcuts
 - Discord's font (gg sans, downloaded from Discord at the first start), icons and layout sizes, including a resizable sidebar
 - RustCord's menus and settings in all 32 of Discord's languages, following your account's
   language (Settings → Language & Time)
@@ -895,6 +908,7 @@ rustcord-uninstall.exe /S [--delete-data]
 | `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
+| `crates/egui-d3d11` | Draws the windows with Direct3D 11 on Windows (Linux and macOS draw them with OpenGL) |
 | `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with a fix for virtual microphones |
 | `server` | The optional registry behind the RustCord badge (a Cloudflare Worker) |
 
@@ -936,6 +950,19 @@ now. On macOS the camera can be tried as an experiment (Settings → Experimenta
 Some older graphics drivers (often Intel HD Graphics on Windows) draw a window without Windows'
 frame in the wrong place. RustCord checks for this when it starts and switches to Windows' own
 title bar by itself; you can also switch it in Settings → System → Use Windows' Title Bar.
+
+</details>
+
+<details>
+<summary><b>The window stays empty or looks wrong on Windows</b></summary>
+
+RustCord draws its windows with Direct3D 11 there, and with OpenGL where that isn't to be had. If
+your graphics driver gets it wrong, start RustCord with OpenGL and
+[tell which graphics card you have](https://github.com/VRonGitHub/RustCord/issues):
+
+```sh
+rustcord.exe --opengl
+```
 
 </details>
 

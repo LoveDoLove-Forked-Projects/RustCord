@@ -28,7 +28,7 @@
     "alsoFor": "{systems} 版もあります",
     "shotAlt": "Discord のダークテーマで表示した RustCord：サーバーのチャット、左にチャンネル一覧、右にメンバーリスト",
     "lightTitle": "ブラウザではなく、プロセスひとつ。",
-    "lightLede": "公式アプリや Electron ベースのクライアントは、Chromium ブラウザ一式を複数のプロセスで動かしています。RustCord は OpenGL で描画する、ひとつのネイティブプログラムです。",
+    "lightLede": "公式アプリや Electron ベースのクライアントは、Chromium ブラウザ一式を複数のプロセスで動かしています。RustCord は、Windows では Direct3D、Linux と macOS では OpenGL で描画する、ひとつのネイティブプログラムです。",
     "statProcesses": "プロセス数",
     "statProcessesNote": "ログイン中のみ WebView2 が加わります",
     "statRam": "RAM（バックグラウンドで待機中）",

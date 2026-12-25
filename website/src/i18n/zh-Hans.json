@@ -28,7 +28,7 @@
     "alsoFor": "也支持 {systems}",
     "shotAlt": "使用 Discord 酷黑主题的 RustCord：服务器聊天界面，左侧为频道列表，右侧为成员列表",
     "lightTitle": "一个进程，而不是一个浏览器。",
-    "lightLede": "官方应用和基于 Electron 的客户端会在多个进程中运行一个完整的 Chromium 浏览器。RustCord 是一个使用 OpenGL 绘制的原生程序。",
+    "lightLede": "官方应用和基于 Electron 的客户端会在多个进程中运行一个完整的 Chromium 浏览器。RustCord 是一个原生程序，在 Windows 上使用 Direct3D 绘制，在 Linux 和 macOS 上使用 OpenGL 绘制。",
     "statProcesses": "进程",
     "statProcessesNote": "另有 WebView2，仅在登录时运行",
     "statRam": "RAM，后台空闲时",

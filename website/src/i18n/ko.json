@@ -28,7 +28,7 @@
     "alsoFor": "{systems}용도 있습니다",
     "shotAlt": "Discord의 어두운 테마로 표시한 RustCord: 서버 채팅, 왼쪽에 채널 목록, 오른쪽에 멤버 목록",
     "lightTitle": "브라우저가 아닌, 프로세스 하나.",
-    "lightLede": "공식 앱과 Electron 기반 클라이언트는 완전한 Chromium 브라우저를 여러 프로세스로 실행합니다. RustCord는 OpenGL로 그리는 네이티브 프로그램 하나입니다.",
+    "lightLede": "공식 앱과 Electron 기반 클라이언트는 완전한 Chromium 브라우저를 여러 프로세스로 실행합니다. RustCord는 Windows에서는 Direct3D로, Linux와 macOS에서는 OpenGL로 그리는 네이티브 프로그램 하나입니다.",
     "statProcesses": "프로세스",
     "statProcessesNote": "로그인하는 동안에만 WebView2 추가",
     "statRam": "RAM, 백그라운드 대기 시",
